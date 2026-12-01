@@ -59,6 +59,10 @@ func TestVerificationRejectsMissingOrConflictingExpectations(t *testing.T) {
 		_, err := input.Verifier()
 		require.Error(t, err)
 	}
+	yaml, err := NewConfig([]byte("cvm-version: 0.15.1-rc.1@sha256:" + strings.Repeat("a", sha256.Size*2)))
+	require.NoError(t, err)
+	_, _, err = (Verification{Config: yaml}).Client()
+	require.ErrorContains(t, err, "must be a JSON config")
 	_, err = NewConfig(nil)
 	require.ErrorContains(t, err, "config must contain")
 	_, err = NewConfig(make([]byte, configendorsement.MaxConfigSize+1))

@@ -128,6 +128,10 @@ func TestLocalConnectionRequiresTrustedFile(t *testing.T) {
 	input, err := verificationInput(commandState.rootOpts, target.pin, "")
 	require.NoError(t, err)
 	require.Equal(t, data, input.Config.Bytes())
+	// The fixture pins a cvm-version whose config is YAML, which the SDK
+	// cannot verify as an embedded config.
+	_, _, err = input.Client()
+	require.ErrorContains(t, err, "must be a JSON config")
 	cached, err := readLocalConfig(commandState.rootOpts)
 	require.NoError(t, err)
 	require.Equal(t, data, cached)
@@ -252,13 +256,16 @@ func TestLocalConfigIsReadAsItsJSONConfig(t *testing.T) {
 		file       string
 		want       string
 		translated bool
+		// yaml marks a YAML config that stays YAML, which the SDK cannot
+		// verify as an embedded config.
+		yaml bool
 	}{
 		{name: "YAML at the first JSON version", file: yamlConfigFixture(jsonConfigVersion), want: want, translated: true},
 		{name: "JSON config", file: want, want: want},
 		{name: "JSON in another form", file: indentedConfigFixture(jsonConfigVersion), want: want, translated: true},
-		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion)},
+		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion), yaml: true},
 		{name: "JSON before the first JSON version", file: indentedConfigFixture(earlierConfigVersion), want: indentedConfigFixture(earlierConfigVersion)},
-		{name: "earlier YAML that the config library refuses", file: yamlConfigFixture(earlierConfigVersion) + "unknown: 1\n", want: yamlConfigFixture(earlierConfigVersion) + "unknown: 1\n"},
+		{name: "earlier YAML that the config library refuses", file: yamlConfigFixture(earlierConfigVersion) + "unknown: 1\n", want: yamlConfigFixture(earlierConfigVersion) + "unknown: 1\n", yaml: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var notices bytes.Buffer
@@ -273,7 +280,11 @@ func TestLocalConfigIsReadAsItsJSONConfig(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, test.want, string(input.Config.Bytes()))
 			_, _, err = input.Client()
-			require.NoError(t, err)
+			if test.yaml {
+				require.ErrorContains(t, err, "must be a JSON config")
+			} else {
+				require.NoError(t, err)
+			}
 			if test.translated {
 				require.ErrorContains(t, checkLocalConfigDigest(rootOpts, storageHash([]byte(test.file))), "does not match")
 				require.Equal(t, translationNotice(rootOpts.localConfigFile, test.want), notices.String())
@@ -316,11 +327,14 @@ func TestCreateLocalConfigSendsItsJSONConfig(t *testing.T) {
 		file       string
 		want       string
 		translated bool
+		// yaml marks a YAML config that stays YAML, which the SDK cannot
+		// verify as an embedded config.
+		yaml bool
 	}{
 		{name: "YAML at the first JSON version", file: yamlConfigFixture(jsonConfigVersion), want: want, translated: true},
 		{name: "JSON config", file: want, want: want},
 		{name: "JSON in another form", file: indentedConfigFixture(jsonConfigVersion), want: want, translated: true},
-		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion)},
+		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion), yaml: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeLocalConfig(t, test.file)

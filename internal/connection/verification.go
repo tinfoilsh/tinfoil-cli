@@ -2,6 +2,7 @@ package connection
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/tinfoilsh/tinfoil-go"
@@ -54,6 +55,12 @@ func (v Verification) inputs() (tinfoil.Trust, verify.ConfigTrust, verify.Policy
 		}
 		if v.Pin != (verify.Pin{}) {
 			return nil, nil, policy, fmt.Errorf("--config cannot be used with --repo or --project")
+		}
+		// The SDK reads only JSON configs, which enclaves run from cvm-version
+		// 0.15.5-rc.1 on. Checking here reports an earlier YAML config before
+		// any network I/O instead of as a failed attestation.
+		if !json.Valid(v.Config.data) {
+			return nil, nil, policy, fmt.Errorf("--config must be a JSON config: configs for cvm-version 0.15.5-rc.1 and later are JSON, and earlier YAML configs can no longer be verified with --config")
 		}
 		return tinfoil.EmbeddedConfig{Bytes: v.Config.Bytes()}, verify.EmbeddedConfig{Bytes: v.Config.Bytes()}, policy, nil
 	}
