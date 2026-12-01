@@ -36,14 +36,6 @@ func tlsConnection(enclaveHost string) (*tls.ConnectionState, error) {
 	return &cs, nil
 }
 
-func verificationOptions(rootOpts *rootOptions, pin verify.Pin, sealedTo string) (*tinfoil.EnclaveOptions, error) {
-	input, err := verificationInput(rootOpts, pin, sealedTo)
-	if err != nil {
-		return nil, err
-	}
-	return input.Options()
-}
-
 func verificationInput(rootOpts *rootOptions, pin verify.Pin, sealedTo string) (connection.Verification, error) {
 	input := connection.Verification{Pin: pin, RTMR3: sealedTo, PublicRegistry: rootOpts.publicRegistry}
 	if rootOpts.localConfigFile != "" {
@@ -83,6 +75,13 @@ func newVerifiedClient(rootOpts *rootOptions, host string, pin verify.Pin, seale
 	}
 	return connection.NewClient(context.Background(), host, input)
 }
+
+// routerName is the GitHub repository and config registry project of
+// Tinfoil's router, which Tinfoil owns in both namespaces.
+const routerName = "tinfoilsh/confidential-model-router"
+
+// routerPin is what a router that the SDK discovers is verified against.
+var routerPin = verify.Pin{Repo: routerName, Project: routerName}
 
 // pinText names the pinned repository and project for display.
 func pinText(pin verify.Pin) string {
@@ -166,7 +165,7 @@ func verifyAttestation(rootOpts *rootOptions, l *log.Logger) (*auditRecord, erro
 		}
 		host = router.Enclave()
 		if pin == (verify.Pin{}) {
-			pin = router.Pin()
+			pin = routerPin
 		}
 		l.Printf("Using auto selected router: %s", host)
 	}
@@ -174,10 +173,11 @@ func verifyAttestation(rootOpts *rootOptions, l *log.Logger) (*auditRecord, erro
 	if err != nil {
 		return nil, err
 	}
-	verified, err := secure.EnsureVerified(context.Background())
+	report, err := secure.EnsureVerified(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("verifying attestation: %w", err)
 	}
+	verified := report.VerifiedFacts
 
 	record := &auditRecord{
 		Timestamp: time.Now().UTC().Format(time.RFC3339), Enclave: host, Repo: pin.Repo, Project: pin.Project, Digest: verified.CodeDigest(),
