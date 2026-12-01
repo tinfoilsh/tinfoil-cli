@@ -135,7 +135,7 @@ func TestVerificationSelectsTheClientTrust(t *testing.T) {
 		{name: "project", input: Verification{Pin: verify.Pin{Project: "acme/app"}}, want: tinfoil.ProjectPin{Project: "acme/app"}},
 		{name: "repo and project", input: Verification{Pin: verify.Pin{Repo: "acme/app", Project: "acme/registry-app"}}, want: tinfoil.EitherPin{Repo: "acme/app", Project: "acme/registry-app"}},
 		{name: "private registry", input: Verification{Pin: verify.Pin{Project: "acme/app"}, RegistryIDs: []string{registryID}}, want: tinfoil.ProjectPin{Project: "acme/app", RegistryIDs: trusted}},
-		{name: "private registry with repo", input: Verification{Pin: verify.Pin{Repo: "acme/app", Project: "acme/app"}, RegistryIDs: []string{registryID}}, want: tinfoil.ProjectPin{Project: "acme/app", RegistryIDs: trusted}},
+		{name: "private registry with repo", input: Verification{Pin: verify.Pin{Repo: "acme/app", Project: "acme/registry-app"}, RegistryIDs: []string{registryID}}, want: tinfoil.ProjectPin{Project: "acme/registry-app", RegistryIDs: trusted}},
 		{name: "public registry only", input: Verification{Pin: verify.Pin{Project: "acme/app"}, RegistryIDs: []string{registryID}, PublicRegistry: true}, want: tinfoil.ProjectPin{Project: "acme/app"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
