@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/tinfoilsh/tinfoil-go"
+	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
 func secureClient(rootOpts *rootOptions) (*tinfoil.EnclaveHTTPClient, error) {
@@ -40,7 +41,7 @@ func newHttpCommand(headersOpts *headersOptions, rootOpts *rootOptions) *cobra.C
 		Use:   "http",
 		Short: "Make verified HTTP requests",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if rootOpts.enclaveHost == "" || rootOpts.pin() == (tinfoil.Pin{}) && rootOpts.localConfigFile == "" {
+			if rootOpts.enclaveHost == "" || rootOpts.pin() == (verify.Pin{}) && rootOpts.localConfigFile == "" {
 				return fmt.Errorf("--enclave and one of --repo, --project or --config are required for verified HTTP requests")
 			}
 			return nil

@@ -25,7 +25,7 @@ func AttestedHostKey(ctx context.Context, host string, verification Verification
 	if err != nil {
 		return nil, fmt.Errorf("verifying %s: %w", host, err)
 	}
-	return EndorsedHostKey(host, verified)
+	return EndorsedHostKey(host, verified.VerifiedFacts)
 }
 
 type Evidence interface {

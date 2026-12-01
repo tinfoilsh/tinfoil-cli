@@ -125,9 +125,9 @@ func TestLocalConnectionRequiresTrustedFile(t *testing.T) {
 
 	// Replacing the file after checking the descriptor cannot change trust bytes.
 	require.NoError(t, os.WriteFile(path, []byte("different config"), 0600))
-	opts, err := verificationOptions(commandState.rootOpts, target.pin, "")
+	input, err := verificationInput(commandState.rootOpts, target.pin, "")
 	require.NoError(t, err)
-	require.True(t, opts.Verifier.CallerAuthorizesConfig())
+	require.Equal(t, data, input.Config.Bytes())
 	cached, err := readLocalConfig(commandState.rootOpts)
 	require.NoError(t, err)
 	require.Equal(t, data, cached)
@@ -272,7 +272,7 @@ func TestLocalConfigIsReadAsItsJSONConfig(t *testing.T) {
 			input, err := verificationInput(rootOpts, verify.Pin{}, "")
 			require.NoError(t, err)
 			require.Equal(t, test.want, string(input.Config.Bytes()))
-			_, err = input.Options()
+			_, _, err = input.Client()
 			require.NoError(t, err)
 			if test.translated {
 				require.ErrorContains(t, checkLocalConfigDigest(rootOpts, storageHash([]byte(test.file))), "does not match")

@@ -117,9 +117,17 @@ func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
 		return verifyEvidence(doc, nonce, pin)
 	}
-	options, err := verificationOptions(v.rootOpts, pin, "")
+	input, err := verificationInput(v.rootOpts, pin, "")
 	if err != nil {
 		return nil, err
 	}
-	return options.Verifier.VerifyV3(doc, nonce, pin)
+	verifier, err := input.Verifier()
+	if err != nil {
+		return nil, err
+	}
+	report, err := verifier.VerifyV3(doc, nonce, pin)
+	if err != nil {
+		return nil, err
+	}
+	return report.VerifiedFacts, nil
 }

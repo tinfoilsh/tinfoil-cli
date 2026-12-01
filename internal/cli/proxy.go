@@ -10,7 +10,9 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-go"
+	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
 func setupLogger(streams commandIO, proxyOpts *proxyOptions, verbose, trace bool) *log.Logger {
@@ -48,7 +50,7 @@ func newProxyCommand(proxyOpts *proxyOptions, rootOpts *rootOptions) *cobra.Comm
 func runProxy(proxyOpts *proxyOptions, rootOpts *rootOptions, cmd *cobra.Command, args []string) error {
 	options := *rootOpts
 	rootOpts = &options
-	if (rootOpts.enclaveHost == "") != (rootOpts.pin() == (tinfoil.Pin{}) && rootOpts.localConfigFile == "") {
+	if (rootOpts.enclaveHost == "") != (rootOpts.pin() == (verify.Pin{}) && rootOpts.localConfigFile == "") {
 		return fmt.Errorf("--enclave and one of --repo, --project or --config must be supplied together for a custom proxy target")
 	}
 	verbose, _ := cmd.Flags().GetBool("verbose")
@@ -63,7 +65,7 @@ func runProxy(proxyOpts *proxyOptions, rootOpts *rootOptions, cmd *cobra.Command
 
 	var httpClient *http.Client
 	var err error
-	if rootOpts.enclaveHost == "" && rootOpts.pin() == (tinfoil.Pin{}) {
+	if rootOpts.enclaveHost == "" && rootOpts.pin() == (verify.Pin{}) {
 		var router *tinfoil.RouterHTTPClient
 		router, err = tinfoil.NewRouterHTTPClient(cmd.Context(), nil)
 		if err == nil {
@@ -73,12 +75,12 @@ func runProxy(proxyOpts *proxyOptions, rootOpts *rootOptions, cmd *cobra.Command
 	} else if client := rootOpts.connections.proxyClient; client != nil {
 		httpClient, err = client(cmd.Context(), rootOpts.enclaveHost, rootOpts.pin())
 	} else {
-		opts, parseErr := verificationOptions(rootOpts, rootOpts.pin(), "")
+		input, parseErr := verificationInput(rootOpts, rootOpts.pin(), "")
 		if parseErr != nil {
 			return parseErr
 		}
 		var enclave *tinfoil.EnclaveHTTPClient
-		enclave, err = tinfoil.NewEnclaveHTTPClient(cmd.Context(), rootOpts.enclaveHost, rootOpts.pin(), opts)
+		enclave, err = connection.NewClient(cmd.Context(), rootOpts.enclaveHost, input)
 		if err == nil {
 			httpClient = enclave.Client
 		}
