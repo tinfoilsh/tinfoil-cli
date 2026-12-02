@@ -348,7 +348,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createSource, "source", containerSourceGitHub, "Config source: github, registry (implied by --project), or local (implied by --config)")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRevision, "revision", "", "GitHub release tag, or registry version or sha256:<config digest>")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDebug, "debug", false, "Enable debug mode (allows SSH into the enclave)")
-	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDisableCC, "disable-cc-mode", false, "EXPERIMENTAL: disable confidential computing (benchmarks only; requires org entitlement)")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createYes, "yes", false, "Skip interactive confirmation for --disable-cc-mode")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createCustomDomain, "custom-domain", "", "Verified custom domain to expose the container on")
@@ -431,7 +431,7 @@ To change a running container, use "tinfoil container update".`,
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployDebug, "debug", "", "Deploy in debug mode (true/false)")
-	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployHost, "host", "", "Deploy on a different host (see 'tinfoil container hosts')")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deployVolumes, "volume", nil, "Volume to attach before deploying, as <id|name>[:<mount name>]; may be repeated")
@@ -493,7 +493,7 @@ them, then run "tinfoil container deploy --host".`,
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateDebug, "debug", "", "Switch debug mode on or off (true/false)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHold, "hold", "", "Hold the new version for review (default: the project's setting)")
 	containerUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
-	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan, including any downtime")
@@ -845,6 +845,8 @@ func buildLifecycleBody(cmd *cobra.Command,
 	}
 	return body, nil
 }
+
+const markLatestUsage = "Mark the tag as the repo's latest GitHub release once running and publish its fresh endorsement (default true)"
 
 // setMarkLatestRelease adds mark_latest_release to body only when the flag was set,
 // so an omitted flag defers to the controlplane default.
