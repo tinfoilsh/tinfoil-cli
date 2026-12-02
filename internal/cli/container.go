@@ -850,7 +850,7 @@ func buildLifecycleBody(cmd *cobra.Command,
 	return body, nil
 }
 
-const markLatestUsage = "Mark the tag as the repo's latest GitHub release once running and publish its fresh endorsement (default true)"
+const markLatestUsage = "Mark the tag as the repo's latest GitHub release once running, which also publishes and renews its fresh endorsement (default true)"
 
 // setMarkLatestRelease adds mark_latest_release to body only when the flag was set,
 // so an omitted flag defers to the controlplane default.
@@ -894,7 +894,7 @@ func lifecycleEndorsementSkipped(body map[string]any, c containerView) (string, 
 }
 
 func warnEndorsementSkipped(streams commandIO, tag, target string) {
-	fmt.Fprintf(streams.err, "%s with --mark-latest=false, Tinfoil won't publish a fresh endorsement for %s. Unless this version already has an unexpired one, clients won't be able to verify %s.\n", askText("Warning:"), tag, target)
+	fmt.Fprintf(streams.err, "%s with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for %s. Clients won't be able to verify %s once any existing endorsement expires, or right away if there is none.\n", askText("Warning:"), tag, target)
 }
 
 // confirmNonCCMode prints the same warning text the dashboard shows when a

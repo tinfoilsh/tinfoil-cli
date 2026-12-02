@@ -208,8 +208,8 @@ func TestMarkLatestFalseWarnsWhenEndorsementIsSkipped(t *testing.T) {
 		neverStarted = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"created","current_tag":"v2"}`
 		debugStopped = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"stopped","current_tag":"v1","debug":true}`
 		registry     = `{"id":"` + testContainerID + `","name":"app","config_name":"acme/app","status":"stopped","current_tag":"v1"}`
-		instance     = "Warning: with --mark-latest=false, Tinfoil won't publish a fresh endorsement for v2. Unless this version already has an unexpired one, clients won't be able to verify the instance.\n"
-		instances    = "Warning: with --mark-latest=false, Tinfoil won't publish a fresh endorsement for v2. Unless this version already has an unexpired one, clients won't be able to verify the instances.\n"
+		instance     = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify the instance once any existing endorsement expires, or right away if there is none.\n"
+		instances    = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify the instances once any existing endorsement expires, or right away if there is none.\n"
 	)
 	createArgs := []string{"container", "create", "app", "--repo", "acme/app", "--tag", "v2", "--no-wait", "-o", "table"}
 	deployArgs := []string{"container", "deploy", testContainerID, "--no-wait", "-o", "table"}
