@@ -208,6 +208,10 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 				return fmt.Errorf("use `tinfoil bunker create NAME --tag VERSION` to create a bunker")
 			}
 
+			if containerCreateOpts.createSource == containerSourceGitHub && endorsementSkipped(body, revision, containerCreateOpts.createDebug) {
+				warnEndorsementSkipped(commandStreams(cmd), revision, endorsementTargetInstance)
+			}
+
 			if containerCreateOpts.createDisableCC {
 				if err := confirmNonCCMode(commandStreams(cmd), containerCreateOpts); err != nil {
 					return err
@@ -862,6 +866,37 @@ func setMarkLatestRelease(cmd *cobra.Command, body map[string]any, value string)
 	return nil
 }
 
+// What a skipped endorsement leaves clients unable to verify.
+const (
+	endorsementTargetInstance  = "the instance"
+	endorsementTargetInstances = "the instances"
+)
+
+// endorsementSkipped reports whether deploying tag publishes no fresh
+// endorsement because body opts out of marking it latest: the controlplane
+// endorses a non-debug release tag only when it also marks it latest.
+func endorsementSkipped(body map[string]any, tag string, debug bool) bool {
+	markLatest, set := body["mark_latest_release"].(bool)
+	return set && !markLatest && tag != "" && !debug
+}
+
+// lifecycleEndorsementSkipped is endorsementSkipped for a deploy or update
+// of c, where only a release tag new to the instance is endorsed.
+func lifecycleEndorsementSkipped(body map[string]any, c containerView) (string, bool) {
+	tag, _ := body["tag"].(string)
+	debug, set := body["debug"].(bool)
+	if !set {
+		debug = c.Debug
+	}
+	configBacked := c.ConfigName != "" || c.Source == containerSourceLocal
+	newTag := tag != c.CurrentTag || c.Status == statusCreated
+	return tag, !configBacked && newTag && endorsementSkipped(body, tag, debug)
+}
+
+func warnEndorsementSkipped(streams commandIO, tag, target string) {
+	fmt.Fprintf(streams.err, "%s with --mark-latest=false, Tinfoil won't publish a fresh endorsement for %s. Unless this version already has an unexpired one, clients won't be able to verify %s.\n", askText("Warning:"), tag, target)
+}
+
 // confirmNonCCMode prints the same warning text the dashboard shows when a
 // user toggles "Disable Confidential Compute", then requires the user to type
 // "yes" before proceeding. --yes bypasses the prompt for scripted use. When
@@ -1125,6 +1160,9 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 		fmt.Fprintf(commandStreams(cmd).err, "Last attempt failed: %s\n", humanVolumeMessage(c.ErrorMessage))
 		fmt.Fprintln(commandStreams(cmd).err, "Deploying again with the same settings; pass flags to change them.")
 	}
+	if tag, skipped := lifecycleEndorsementSkipped(body, *c); skipped {
+		warnEndorsementSkipped(commandStreams(cmd), tag, endorsementTargetInstance)
+	}
 	if len(requests) > 0 {
 		list, err := listVolumes(client)
 		if err != nil {
@@ -1205,6 +1243,11 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	// restart the container in place instead of moving it.
 	if moving && c.HostName == containerUpdateOpts.updateHost {
 		return fmt.Errorf("%s is already on host %s", c.Name, c.HostName)
+	}
+	// In JSON mode stderr carries the update plan, which already shows the
+	// opt-out, so the warning would corrupt it.
+	if tag, skipped := lifecycleEndorsementSkipped(body, *c); skipped && outputOpts.outputFormat != "json" {
+		warnEndorsementSkipped(commandStreams(cmd), tag, endorsementTargetInstance)
 	}
 	if containerUpdateOpts.updateDryRun {
 		review, err := planContainerUpdate(client, c.ID, body)

@@ -172,6 +172,11 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 			if err != nil {
 				return err
 			}
+			// Each instance's current tag and debug mode are known only from
+			// the plan, so warn whenever the requested tag skips endorsement.
+			if endorsementSkipped(body, projectUpdateOpts.projectUpdateTag, false) && outputOpts.outputFormat != "json" {
+				warnEndorsementSkipped(commandStreams(cmd), projectUpdateOpts.projectUpdateTag, endorsementTargetInstances)
+			}
 
 			response, err := updateProjectInstances(commandStreams(cmd), outputOpts, projectUpdateOpts, client, project.ID, body)
 			if err != nil {
