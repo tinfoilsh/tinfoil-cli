@@ -144,7 +144,7 @@ func newProjectSettingsCommand(newClient authenticatedClientFactory, outputOpts 
 func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *outputOptions, projectUpdateOpts *projectUpdateOptions) *cobra.Command {
 	projectUpdateCmd := &cobra.Command{
 		Use:   "update [id|owner/repo]",
-		Short: "Update every running instance of a project to a tag",
+		Short: "Update every running instance of a project to a tag or registry revision",
 		Long:  `Stopped and failed instances are skipped; start them with "tinfoil container deploy".`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
