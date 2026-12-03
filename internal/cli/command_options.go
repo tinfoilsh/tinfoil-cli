@@ -73,6 +73,7 @@ type containerDeployOptions struct {
 	deploySSHKeys           []string
 	deploySecrets           []string
 	deployTag               string
+	deployRevision          string
 	deployVariables         []string
 	deployVolumes           []string
 }
@@ -91,6 +92,7 @@ type containerUpdateOptions struct {
 	updateSSHKeys           []string
 	updateSecrets           []string
 	updateTag               string
+	updateRevision          string
 	updateVariables         []string
 	updateYes               bool
 }
@@ -155,6 +157,7 @@ type projectUpdateOptions struct {
 	projectUpdateInstanceIDs       []string
 	projectUpdateMarkLatestRelease string
 	projectUpdateTag               string
+	projectUpdateRevision          string
 	projectUpdateYes               bool
 }
 

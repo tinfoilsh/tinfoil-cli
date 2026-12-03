@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -526,6 +528,72 @@ func TestUpdateDryRunShowsThePlanWithoutUpdating(t *testing.T) {
 			}
 			if sent := strings.Contains(string(stderr), "Dry run: no update was sent for app."); sent != (tt.wantErr == "") {
 				t.Fatalf("dry-run notice shown = %v: %s", sent, stderr)
+			}
+		})
+	}
+}
+
+func TestRevisionIsSentUnderTheNameTheConfigSourceUses(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, field, wantErr string
+		args                         []string
+	}{
+		{name: "registry container", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
+		{name: "GitHub container", source: containerSourceGitHub, field: "tag", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
+		{name: "registry container with a tag", source: containerSourceRegistry, wantErr: "use --revision instead of --tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
+		{name: "registry project", source: containerSourceRegistry, field: "revision", args: []string{"project", "update", "project-1", "--revision", "v2", "--yes"}},
+		{name: "GitHub project", source: containerSourceGitHub, field: "tag", args: []string{"project", "update", "project-1", "--revision", "v2", "--yes"}},
+		{name: "registry project with a tag", source: containerSourceRegistry, wantErr: "use --revision instead of --tag", args: []string{"project", "update", "project-1", "--tag", "v2", "--yes"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/projects"):
+					io.WriteString(w, `[{"id":"project-1","repo":"acme/app","source":"`+tt.source+`"}]`)
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","update_strategy":"`+updateStrategyBlueGreen+`"}`)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					data, _ := io.ReadAll(r.Body)
+					var body map[string]any
+					json.Unmarshal(data, &body)
+					mu.Lock()
+					sent = append(sent, body)
+					mu.Unlock()
+					r.Body = io.NopCloser(bytes.NewReader(data))
+					projectID := ""
+					if strings.Contains(r.URL.Path, "/projects/") {
+						projectID = "project-1"
+					}
+					writeTestUpdatePlan(t, w, r, testContainerID, projectID, updateStrategyBlueGreen)
+				default:
+					var body map[string]any
+					json.NewDecoder(r.Body).Decode(&body)
+					mu.Lock()
+					sent = append(sent, body)
+					mu.Unlock()
+					json.NewEncoder(w).Encode(projectUpdateResponse{Results: []projectInstanceResult{{ContainerID: testContainerID, Name: "app", Status: "updating"}}})
+				}
+			}))
+			defer server.Close()
+			out, err := consentCLIProcess(t, server.URL, tt.args...).CombinedOutput()
+			mu.Lock()
+			defer mu.Unlock()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(string(out), tt.wantErr) || len(sent) != 0 {
+					t.Fatalf("error = %v, requests = %v, output: %s", err, sent, out)
+				}
+				return
+			}
+			if err != nil || len(sent) == 0 {
+				t.Fatalf("error = %v, requests = %v, output: %s", err, sent, out)
+			}
+			other := map[string]string{"revision": "tag", "tag": "revision"}[tt.field]
+			for _, body := range sent {
+				if body[tt.field] != "v2" || body[other] != nil {
+					t.Fatalf("body = %v, want only %s", body, tt.field)
+				}
 			}
 		})
 	}
