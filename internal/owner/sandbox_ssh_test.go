@@ -3,6 +3,7 @@ package owner
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ type ownerCall struct {
 }
 
 type fakeSandboxOwner struct {
-	owner     ed25519.PublicKey
+	owner     crypto.PublicKey
 	reply     func(ownerCall) any
 	session   *sandboxSession
 	loseReply bool

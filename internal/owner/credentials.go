@@ -3,7 +3,9 @@ package owner
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
@@ -170,7 +172,9 @@ func newResourceKey(kind string) mkResource {
 		rand.Read(key)
 		return key
 	}
-	r := mkResource{KeyID: randomB64U(16), Kind: kind, AttemptID: randomB64U(16), OwnerSeed: random(), StorageKey: random()}
+	owner, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	seed, _ := owner.Bytes()
+	r := mkResource{KeyID: randomB64U(16), Kind: kind, AttemptID: randomB64U(16), OwnerSeed: seed, StorageKey: random()}
 	r.OwnerPublicKey = keybundle.PublicKeyString(r.OwnerSeed)
 	if kind == "sandbox" {
 		r.MonitorIdentitySeed = random()
@@ -243,8 +247,12 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		if saved.MinGeneration != nil {
 			keys.minGeneration = *saved.MinGeneration
 		}
-		keys.ownerPrivate = ed25519.NewKeyFromSeed(keys.ownerSeed)
-		keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate)
+		private, err := keybundle.OwnerKey(keys.ownerSeed)
+		if err != nil {
+			return nil, err
+		}
+		keys.ownerPrivate, _ = private.(ed25519.PrivateKey)
+		keys.signer, err = ssh.NewSignerFromKey(private)
 		return keys, err
 	case "umk":
 		var err error
@@ -407,8 +415,10 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 			rand.Read(seed)
 			defer clear(seed)
 		}
-		private := ed25519.NewKeyFromSeed(seed)
-		defer clear(private)
+		private, keyErr := keybundle.OwnerKey(seed)
+		if keyErr != nil {
+			return nil, keyErr
+		}
 		block, marshalErr := ssh.MarshalPrivateKey(private, "")
 		if marshalErr != nil {
 			return nil, marshalErr
@@ -429,8 +439,10 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 		return nil, err
 	}
 	if ownerSeed != nil {
-		private := ed25519.NewKeyFromSeed(ownerSeed)
-		defer clear(private)
+		private, err := keybundle.OwnerKey(ownerSeed)
+		if err != nil {
+			return nil, err
+		}
 		key, _ := ssh.NewPublicKey(private.Public())
 		if !bytes.Equal(signer.PublicKey().Marshal(), key.Marshal()) {
 			return nil, errors.New("saved SSH identity does not match the measured owner key")
@@ -440,11 +452,18 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 }
 
 func measuredOwner(value string) (ssh.PublicKey, error) {
-	raw, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(value, "ed25519:"))
-	if err != nil || !strings.HasPrefix(value, "ed25519:") || len(raw) != ed25519.PublicKeySize {
-		return nil, errors.New("workload requires a measured Ed25519 owner public key")
+	if encoded, legacy := strings.CutPrefix(value, "ed25519:"); legacy {
+		raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return nil, errors.New("workload requires a measured Ed25519 owner public key")
+		}
+		return ssh.NewPublicKey(ed25519.PublicKey(raw))
 	}
-	return ssh.NewPublicKey(ed25519.PublicKey(raw))
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || authorizedKeyLine(key) != value {
+		return nil, errors.New("workload requires one measured SSH owner public key without options or a comment")
+	}
+	return key, nil
 }
 
 // A public identity file selects an ssh-agent key without copying its private key.

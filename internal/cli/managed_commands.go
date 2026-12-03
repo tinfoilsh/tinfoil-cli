@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -357,8 +355,7 @@ func creationOwnerKey(publicFile, identity string) (string, error) {
 	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 || key.Type() != ssh.KeyAlgoED25519 {
 		return "", errors.New("owner must be one Ed25519 SSH public key without authorized_keys options")
 	}
-	public := key.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey)
-	return "ed25519:" + base64.StdEncoding.EncodeToString(public), nil
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
 func managedRepo(kind string) string {

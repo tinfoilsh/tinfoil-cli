@@ -267,7 +267,7 @@ func testUserKey(t *testing.T) (string, string) {
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "owner.pub")
 	require.NoError(t, os.WriteFile(path, ssh.MarshalAuthorizedKey(key), 0600))
-	return owner, path
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), path
 }
 
 func TestManagedCreateUsesContainerRecovery(t *testing.T) {

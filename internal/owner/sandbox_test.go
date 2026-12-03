@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
+	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 	"golang.org/x/crypto/ssh"
@@ -320,7 +321,9 @@ func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 		if name == "elsewhere" {
 			f.monitor = "88888888-8888-4888-8888-888888888888"
 		}
-		f.owner = &fakeSandboxOwner{owner: ed25519.NewKeyFromSeed(f.key.OwnerSeed).Public().(ed25519.PublicKey), reply: func(r ownerCall) any {
+		private, err := keybundle.OwnerKey(f.key.OwnerSeed)
+		require.NoError(t, err)
+		f.owner = &fakeSandboxOwner{owner: private.Public(), reply: func(r ownerCall) any {
 			if r.Path == "/enroll" {
 				body := r.Body
 				var in struct {
