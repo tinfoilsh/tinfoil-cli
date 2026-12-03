@@ -29,11 +29,6 @@ const (
 	maxMonitorReplyBytes = 48 << 20
 
 	monitorRequestTimeout = time.Minute
-
-	// A member calls the Perimeter's API as its enrolled identity at this address.
-	monitorAgentHost   = "agent.perimeter"
-	monitorAgentPort   = "80"
-	monitorAdminPrefix = "/admin"
 )
 
 type Monitor struct {
@@ -52,13 +47,10 @@ type monitorView struct {
 	Generation uint64 `json:"generation"`
 	HostKey    string `json:"host_key"`
 	Config     struct {
-		Identities map[string]perimeterIdentity `json:"identities"`
+		Identities map[string]struct {
+			Key string `json:"key"`
+		} `json:"identities"`
 	} `json:"config"`
-}
-
-type perimeterIdentity struct {
-	Key     string       `json:"key"`
-	Sandbox *sandboxBoot `json:"sandbox"`
 }
 
 func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlplane.Client, row *Workload, restoreDevice bool, verifier Verifier) (_ *Monitor, err error) {
@@ -90,14 +82,6 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		return nil, err
 	}
 	device := func() error { _, err := ensureSSHKey(filepath.Join(dir, MonitorDeviceKeyName)); return err }
-	if m.keys.member {
-		// A member's own key is its device key, for the Perimeter and its bunkers.
-		device = func() error {
-			m.keys.identity = filepath.Join(dir, MonitorDeviceKeyName)
-			_, err := ensureSSHIdentity(m.keys.identity, m.keys.ownerSeed)
-			return err
-		}
-	}
 	if m.keys.mode == "tmk" {
 		err = s.activeGrant(device)
 	} else {
@@ -121,17 +105,10 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 	if err != nil {
 		return nil, err
 	}
-	user := "owner"
-	if m.keys.member {
-		user = MonitorSSHUser
-	}
-	if m.client, err = Connect(conn, row.Domain, m.hostKey, m.keys.signer, user); err != nil {
+	if m.client, err = Connect(conn, row.Domain, m.hostKey, m.keys.signer, "owner"); err != nil {
 		return nil, err
 	}
 	m.request = func(method, path string, input, out any) error {
-		if m.keys.member {
-			return memberRequest(m.client, method, path, input, out)
-		}
 		return monitorOwnerRequest(m.client, m.dir, method, path, input, out)
 	}
 	if err := m.open(ctx, row.Name, row.Environment[MonitorOwnerEnv], binding, restoreDevice); err != nil {
@@ -142,13 +119,6 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 }
 
 func (m *Monitor) open(ctx context.Context, name, owner string, binding mkBinding, restoreDevice bool) error {
-	if m.keys.member {
-		var view monitorView
-		if err := m.request(http.MethodGet, "/", nil, &view); err != nil {
-			return err
-		}
-		return m.setView(view)
-	}
 	var health struct {
 		State string `json:"state"`
 	}
@@ -204,10 +174,6 @@ func (m *Monitor) unlock(restoreDevice bool) error {
 	if err := m.request(http.MethodPost, "/unlock", input, &view); err != nil {
 		return err
 	}
-	return m.setView(view)
-}
-
-func (m *Monitor) setView(view monitorView) error {
 	reported, _, _, _, err := ssh.ParseAuthorizedKey([]byte(view.HostKey))
 	if err != nil || !bytes.Equal(reported.Marshal(), m.hostKey.Marshal()) {
 		return errors.New("Perimeter reports a host key other than its attested one")
@@ -227,19 +193,9 @@ func (m *Monitor) authorizes(agent string) bool {
 	return false
 }
 
-// records reports whether the owner pinned this bunker release on one of the Perimeter's identities.
-func (m *Monitor) records(boot sandboxBoot) bool {
-	for _, identity := range m.view.Config.Identities {
-		if identity.Sandbox != nil && *identity.Sandbox == boot {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Monitor) enrollAgent(ctx context.Context, name, agent string, boot sandboxBoot) error {
+func (m *Monitor) enrollAgent(ctx context.Context, name, agent string) error {
 	var view monitorView
-	if err := m.request(http.MethodPost, "/enroll", map[string]any{name: map[string]any{"key": agent, "sandbox": boot}}, &view); err != nil {
+	if err := m.request(http.MethodPost, "/enroll", map[string]any{name: map[string]any{"key": agent}}, &view); err != nil {
 		return err
 	}
 	m.view = view
@@ -293,19 +249,6 @@ func (s *Service) monitorRecord(scope Scope, row *Workload) (string, error) {
 
 // Owner API calls use the UI's attested channel and persist its generation acknowledgments.
 func monitorOwnerRequest(client *ssh.Client, dir, method, path string, input, out any) error {
-	token := panelToken()
-	return monitorRequest(client, method, "http://owner.perimeter/api"+path, token, input, out, func() (io.ReadWriteCloser, error) {
-		return OpenChannel(client, dir, "owner.perimeter", token)
-	})
-}
-
-func memberRequest(client *ssh.Client, method, path string, input, out any) error {
-	return monitorRequest(client, method, "http://"+monitorAgentHost+monitorAdminPrefix+path, "", input, out, func() (io.ReadWriteCloser, error) {
-		return client.Dial("tcp", net.JoinHostPort(monitorAgentHost, monitorAgentPort))
-	})
-}
-
-func monitorRequest(client *ssh.Client, method, url, token string, input, out any, open func() (io.ReadWriteCloser, error)) error {
 	var data []byte
 	if input != nil {
 		var err error
@@ -316,21 +259,20 @@ func monitorRequest(client *ssh.Client, method, url, token string, input, out an
 	}
 	timer := time.AfterFunc(monitorRequestTimeout, func() { client.Close() })
 	defer timer.Stop()
-	ch, err := open()
+	token := panelToken()
+	ch, err := OpenChannel(client, dir, "owner.perimeter", token)
 	if err != nil {
 		return err
 	}
 	defer ch.Close()
-	req, err := http.NewRequest(method, url, bytes.NewReader(data))
+	req, err := http.NewRequest(method, "http://owner.perimeter/api"+path, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" {
-		req.Header.Set("X-Tinfoil-Session", token)
-	}
+	req.Header.Set("X-Tinfoil-Session", token)
 	if err := req.Write(ch); err != nil {
 		return err
 	}
@@ -362,9 +304,6 @@ func panelToken() string {
 }
 
 func (m *Monitor) Close() { m.close() }
-
-// Member reports whether this connection uses a key that joined the Perimeter rather than its owner key.
-func (m *Monitor) Member() bool { return m.keys.member }
 
 // Address is the Perimeter's SSH endpoint.
 func (m *Monitor) Address() string { return m.address }

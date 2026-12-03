@@ -134,7 +134,7 @@ func TestMonitorSessionAgainstRealMonitor(t *testing.T) {
 	require.Equal(t, reported, m.view.HostKey)
 	agent := authorizedLine(testSigner(t))
 	require.False(t, m.authorizes(agent))
-	require.NoError(t, m.enrollAgent(t.Context(), "sandbox-work", agent, sandboxBoot{}))
+	require.NoError(t, m.enrollAgent(t.Context(), "sandbox-work", agent))
 	require.True(t, m.authorizes(agent))
 	var profile Profile
 	require.NoError(t, readStorageJSON(filepath.Join(dir, ProfileFile), &profile))
@@ -206,7 +206,7 @@ func TestMonitorSessionAgainstRealMonitor(t *testing.T) {
 	require.NoError(t, m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": []any{map[string]any{"path": []string{"identities", "sandbox-work"}, "delete": true}}}, nil))
 	require.NoError(t, m.unlock(false))
 	require.False(t, m.authorizes(agent))
-	require.ErrorContains(t, m.enrollAgent(t.Context(), "sandbox-work", agent, sandboxBoot{}), "revoked")
+	require.ErrorContains(t, m.enrollAgent(t.Context(), "sandbox-work", agent), "revoked")
 	m.checkpoint(t.Context())
 	require.Greater(t, minimum(), profile.Generation)
 	// Monitor-only restart: a clean client recovers the minimum from the key bundle and reopens saved state.

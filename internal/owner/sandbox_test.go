@@ -102,7 +102,6 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 	agent, other := monitorIdentity(monitorIdentitySeed), monitorIdentity(otherSeed)
 	monitorHost, oldHost := testSigner(t).PublicKey(), authorizedLine(testSigner(t))
 	host := authorizedKeyLine(monitorHost)
-	boot := sandboxBoot{Source: "tinfoil/work@v1@sha256:" + strings.Repeat("0", 64), InstanceID: instance}
 	for _, test := range []struct {
 		name          string
 		agent         *string
@@ -136,7 +135,9 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 			var monitorCalls []string
 			m := &monitorSession{dir: t.TempDir(), hostKey: monitorHost, keys: &resourceKeys{}}
 			if test.monitorKnows {
-				m.view.Config.Identities = map[string]perimeterIdentity{"work": {Key: agent, Sandbox: &boot}}
+				m.view.Config.Identities = map[string]struct {
+					Key string `json:"key"`
+				}{"work": {Key: agent}}
 			}
 			m.request = func(method, path string, input, out any) error {
 				data, _ := json.Marshal(input)
@@ -152,7 +153,7 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 			}
 			s := &sandboxSession{box: containerView{Name: "work"}, ownerKey: owner, keys: keys, monitor: m, expires: time.Now().Add(time.Hour),
 				binding: mkBinding{Account: "personal", ContainerID: "11111111-1111-4111-8111-111111111111", InstanceID: &instance, VolumeID: &volume},
-				owner:   rpc, boot: boot}
+				owner:   rpc}
 			err = s.enroll(t.Context())
 			endpoint.mu.Lock()
 			defer endpoint.mu.Unlock()
@@ -168,7 +169,7 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 				if test.noLocalKeys {
 					enrolled = monitorIdentity(keys.monitorIdentitySeed)
 				}
-				require.Equal(t, `POST /enroll {"work":{"key":"`+enrolled+`","sandbox":{"source":"`+boot.Source+`","instance_id":"`+instance+`"}}}`, monitorCalls[0], "only the public agent key and pinned release go to Monitor, never restored")
+				require.Equal(t, `POST /enroll {"work":{"key":"`+enrolled+`"}}`, monitorCalls[0], "only the public agent key goes to Monitor, never restored")
 			}
 			if enroll, ok := transport.bodies["/enroll"]; ok {
 				var in struct {
@@ -405,10 +406,13 @@ func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 	device, err := ensureSSHIdentity(filepath.Join(m.dir, MonitorDeviceKeyName), nil)
 	require.NoError(t, err)
 	m.address = testSandboxRoutes(t, monitorSigner, device.PublicKey(), routes)
-	m.view.Config.Identities = map[string]perimeterIdentity{}
+	m.view.Config.Identities = map[string]struct {
+		Key string `json:"key"`
+	}{}
 	for _, name := range []string{"a", "b", "nokeys", "unbound", "wrongbinding", "rebooted", "elsewhere"} {
-		row := rows[slices.IndexFunc(rows, func(r containerView) bool { return r.Name == name })]
-		m.view.Config.Identities[name] = perimeterIdentity{Key: monitorIdentity(fixtures[name].key.MonitorIdentitySeed), Sandbox: &sandboxBoot{Source: row.ConfigName, InstanceID: fixtures[name].instance}}
+		m.view.Config.Identities[name] = struct {
+			Key string `json:"key"`
+		}{monitorIdentity(fixtures[name].key.MonitorIdentitySeed)}
 	}
 	m.request = func(method, path string, input, out any) error {
 		raw, _ := json.Marshal(input)

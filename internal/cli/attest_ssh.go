@@ -110,6 +110,7 @@ A reboot rotates the key, so rerun this after one.`,
 	flags.StringVar(&attestSSHOpts.attestSSHUser, "user", "root", "Login user written to the profile")
 	flags.UintVar(&attestSSHOpts.attestSSHPort, "ssh-port", 0, "Port ssh dials (default: the container's published SSH port, else 22)")
 	flags.StringVar(&identityOpts.attestSSHIdentity, "identity", "", "IdentityFile written to the profile")
+	flags.StringVar(&identityOpts.bunkerOwner, "owner-key", "", "Log in to another user's bunker as a member, trusting it only if it measures this owner key its owner gave you")
 	flags.BoolVar(&attestSSHOpts.attestSSHInstall, "install", false, "Write the profile under ~/.ssh/tinfoil instead of printing it")
 	flags.BoolVar(&attestSSHOpts.attestSSHYes, "yes", false, "Add Include "+sshIncludeGlob+" to ~/.ssh/config without prompting")
 	addTrustDangerousFlag(trustOpts, attestSSHCmd)
