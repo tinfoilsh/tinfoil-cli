@@ -20,6 +20,7 @@ const (
 	defaultSandboxRepo = owner.DefaultSandboxRepo
 	sandboxLoginUser   = owner.SandboxLoginUser
 	sandboxOwnerEnv    = owner.SandboxOwnerEnv
+	sandboxInstanceEnv = "SANDBOX_INSTANCE_ID"
 	tmkOwnerKeyName    = owner.TMKOwnerKeyName
 	monitorSSHUser     = owner.MonitorSSHUser
 	monitorJumpSuffix  = owner.MonitorJumpSuffix
@@ -264,7 +265,7 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 	if monitor != nil {
 		m = monitor.Monitor
 	}
-	s, err := service.OpenSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), m, ownerVerifier{streams, rootOpts})
+	s, err := service.OpenSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), m, ownerVerifier{streams, rootOpts, target.config})
 	if err != nil {
 		return nil, humanControlplaneError(err)
 	}
@@ -278,7 +279,7 @@ func relinkSandboxes(streams commandIO, identityOpts *identityOptions, rootOpts 
 	}
 	var failures []error
 	for _, listed := range rows {
-		if listed.Repo != defaultSandboxRepo || listed.Debug || listed.Status != statusRunning || (!m.Member() && listed.ClerkUserID != scope.UserID) || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
+		if !isSandboxRow(listed) || listed.Debug || listed.Status != statusRunning || (!m.Member() && listed.ClerkUserID != scope.UserID) || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
 			continue
 		}
 		if err := relinkSandbox(streams, identityOpts, rootOpts, trustOpts, ctx, scope, cp, m, monitorID, listed.ID); err != nil && !errors.As(err, new(noLocalKeys)) {
@@ -307,7 +308,7 @@ func relinkSandbox(streams commandIO, identityOpts *identityOptions, rootOpts *r
 	if err != nil {
 		return err
 	}
-	connection, err := service.RelinkSandbox(ctx, owner.Scope(scope), cp.transport(), m.Monitor, monitorID, id, ownerWorkload(target), ownerVerifier{streams, rootOpts})
+	connection, err := service.RelinkSandbox(ctx, owner.Scope(scope), cp.transport(), m.Monitor, monitorID, id, ownerWorkload(target), ownerVerifier{streams, rootOpts, target.config})
 	if err != nil || connection == nil {
 		return humanControlplaneError(err)
 	}

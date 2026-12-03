@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -215,6 +216,32 @@ cross-check it against your own build or deploy records if unsure.
 	default:
 		return false, nil
 	}
+}
+
+// approveImage requires a bunker image Tinfoil did not build to be in the trust
+// file, recording it once the owner pastes the digest the prompt never shows.
+func approveImage(streams commandIO, image string) error {
+	name, digest, ok := strings.Cut(image, "@sha256:")
+	if !ok {
+		return fmt.Errorf("unexpected bunker image %q", image)
+	}
+	policy, err := loadConnectionPolicy()
+	if err != nil || slices.Contains(policy.Images, image) {
+		return err
+	}
+	if policy.Mode == policyModeFrozen || !term.IsTerminal(int(streamFD(streams.in))) {
+		return fmt.Errorf("this bunker runs %s, which Tinfoil did not build\nAdd %s@sha256:<your build's digest> to the images section of %s after checking it", name, name, policy.Path())
+	}
+	fmt.Fprintf(streams.err, "This bunker runs %s, which Tinfoil did not build.\n%s ", valueText(name), askText("Paste the sha256 digest of your build to approve it:"))
+	scanner := bufio.NewScanner(streams.in)
+	if !scanner.Scan() || !strings.HasSuffix(strings.TrimSpace(scanner.Text()), digest) {
+		return fmt.Errorf("refusing %s: that is not the digest this bunker runs", name)
+	}
+	if err := policy.ApproveImage(image); err != nil {
+		return fmt.Errorf("recording %s: %w", image, err)
+	}
+	fmt.Fprintf(streams.err, "Recorded %s in %s\n", image, policy.Path())
+	return nil
 }
 
 func namespaceName(pin verify.Pin) string {

@@ -134,8 +134,13 @@ func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
 func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target *Workload, binding mkBinding, monitor *Monitor, keys *resourceKeys, dir string, verifier Verifier) (_ *Sandbox, err error) {
 	row := target.Container
 	noMonitor := monitor == nil
+	source := target.Pin.Project
+	if source == "" {
+		// A bunker deployed from a config file has no registry name, so its owner pins the config itself.
+		source = "sha256:" + hash([]byte(row.Config))
+	}
 	s := &Sandbox{service: service, box: row, ownerKey: target.Environment[SandboxOwnerEnv], noMonitor: noMonitor, binding: binding, keys: keys, monitor: monitor,
-		boot: sandboxBoot{Source: target.Pin.Project, InstanceID: *binding.InstanceID}}
+		boot: sandboxBoot{Source: source, InstanceID: *binding.InstanceID}}
 	defer func() {
 		if err != nil && keys != nil {
 			keys.close()
