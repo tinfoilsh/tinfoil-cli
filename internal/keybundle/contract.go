@@ -132,13 +132,23 @@ func OwnerKey(seed []byte) (crypto.Signer, error) {
 	return private, nil
 }
 
+// WipeOwnerKey zeroes the private scalar of a key from OwnerKey.
+func WipeOwnerKey(key crypto.Signer) {
+	switch key := key.(type) {
+	case ed25519.PrivateKey:
+		clear(key)
+	case *ecdsa.PrivateKey:
+		clear(key.D.Bits())
+	}
+}
+
 // PublicKeyString is the spelling a seed's resource measures: an SSH line, or
 // the form older resources use. An invalid seed has none.
 func PublicKeyString(seed []byte) string {
 	private, _ := OwnerKey(seed)
+	defer WipeOwnerKey(private)
 	switch private := private.(type) {
 	case ed25519.PrivateKey:
-		defer clear(private)
 		return ownerKeyString(private.Public().(ed25519.PublicKey))
 	case *ecdsa.PrivateKey:
 		public, _ := ssh.NewPublicKey(&private.PublicKey)

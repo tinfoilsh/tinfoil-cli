@@ -3,6 +3,7 @@ package owner
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -172,8 +173,15 @@ func newResourceKey(kind string) mkResource {
 		rand.Read(key)
 		return key
 	}
-	owner, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	seed, _ := owner.Bytes()
+	owner, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	defer keybundle.WipeOwnerKey(owner)
+	seed, err := owner.Bytes()
+	if err != nil {
+		panic(err)
+	}
 	r := mkResource{KeyID: randomB64U(16), Kind: kind, AttemptID: randomB64U(16), OwnerSeed: seed, StorageKey: random()}
 	r.OwnerPublicKey = keybundle.PublicKeyString(r.OwnerSeed)
 	if kind == "sandbox" {
@@ -189,7 +197,7 @@ type resourceKeys struct {
 	mode                string
 	signer              ssh.Signer
 	identity            string
-	ownerPrivate        ed25519.PrivateKey
+	ownerPrivate        crypto.Signer
 	ownerSeed           []byte
 	storageKey          []byte
 	monitorIdentitySeed []byte
@@ -201,7 +209,7 @@ type resourceKeys struct {
 }
 
 func (k *resourceKeys) close() {
-	clear(k.ownerPrivate)
+	keybundle.WipeOwnerKey(k.ownerPrivate)
 	clear(k.ownerSeed)
 	clear(k.storageKey)
 	clear(k.monitorIdentitySeed)
@@ -251,7 +259,7 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		if err != nil {
 			return nil, err
 		}
-		keys.ownerPrivate, _ = private.(ed25519.PrivateKey)
+		keys.ownerPrivate = private
 		keys.signer, err = ssh.NewSignerFromKey(private)
 		return keys, err
 	case "umk":
@@ -419,6 +427,7 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 		if keyErr != nil {
 			return nil, keyErr
 		}
+		defer keybundle.WipeOwnerKey(private)
 		block, marshalErr := ssh.MarshalPrivateKey(private, "")
 		if marshalErr != nil {
 			return nil, marshalErr
@@ -443,6 +452,7 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer keybundle.WipeOwnerKey(private)
 		key, _ := ssh.NewPublicKey(private.Public())
 		if !bytes.Equal(signer.PublicKey().Marshal(), key.Marshal()) {
 			return nil, errors.New("saved SSH identity does not match the measured owner key")
