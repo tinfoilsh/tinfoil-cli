@@ -108,6 +108,8 @@ func ownerWorkload(target *workloadTarget) *owner.Workload {
 type ownerVerifier struct {
 	streams  commandIO
 	rootOpts *rootOptions
+	// config pins a bunker deployed from a config file instead of its pin.
+	config *connection.Config
 }
 
 func (v ownerVerifier) MonitorHost(domain string, pin verify.Pin) (ssh.PublicKey, error) {
@@ -117,7 +119,14 @@ func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
 		return verifyEvidence(doc, nonce, pin)
 	}
-	options, err := verificationOptions(v.rootOpts, pin, "")
+	verification := connection.Verification{Config: v.config}
+	if v.config == nil {
+		var err error
+		if verification, err = verificationInput(v.rootOpts, pin, ""); err != nil {
+			return nil, err
+		}
+	}
+	options, err := verification.Options()
 	if err != nil {
 		return nil, err
 	}

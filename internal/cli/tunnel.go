@@ -146,7 +146,7 @@ func resolveTunnelTarget(newClient authenticatedClientFactory, streams commandIO
 	if err != nil {
 		return nil, err
 	}
-	if container.Repo == defaultSandboxRepo {
+	if isSandboxRow(*container) {
 		if container.Volumes == nil {
 			id := container.ID
 			if container, err = resolveContainerDetail(cp, id); err != nil {
