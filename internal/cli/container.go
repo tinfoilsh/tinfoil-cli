@@ -210,6 +210,10 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 				return fmt.Errorf("use `tinfoil bunker create NAME --tag VERSION` to create a bunker")
 			}
 
+			if containerCreateOpts.createSource == containerSourceGitHub && endorsementSkipped(body, revision, containerCreateOpts.createDebug) {
+				warnEndorsementSkipped(commandStreams(cmd), revision, endorsementTargetInstance)
+			}
+
 			if containerCreateOpts.createDisableCC {
 				if err := confirmNonCCMode(commandStreams(cmd), containerCreateOpts); err != nil {
 					return err
@@ -357,7 +361,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createSource, "source", containerSourceGitHub, "Config source: github, registry (implied by --project), or local (implied by --config)")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRevision, "revision", "", "GitHub release tag, or registry version or sha256:<config digest>")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDebug, "debug", false, "Enable debug mode (allows SSH into the enclave)")
-	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDisableCC, "disable-cc-mode", false, "EXPERIMENTAL: disable confidential computing (benchmarks only; requires org entitlement)")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createYes, "yes", false, "Skip interactive confirmation for --disable-cc-mode")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createCustomDomain, "custom-domain", "", "Verified custom domain to expose the container on")
@@ -441,7 +445,7 @@ To change a running container, use "tinfoil container update".`,
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployDebug, "debug", "", "Deploy in debug mode (true/false)")
-	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployHost, "host", "", "Deploy on a different host (see 'tinfoil container hosts')")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deployVolumes, "volume", nil, "Volume to attach before deploying, as <id|name>[:<mount name>]; may be repeated")
@@ -503,7 +507,7 @@ them, then run "tinfoil container deploy --host".`,
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateDebug, "debug", "", "Switch debug mode on or off (true/false)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHold, "hold", "", "Hold the new version for review (default: the project's setting)")
 	containerUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
-	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan, including any downtime")
@@ -856,6 +860,8 @@ func buildLifecycleBody(cmd *cobra.Command,
 	return body, nil
 }
 
+const markLatestUsage = "Mark the tag as the repo's latest GitHub release once running, which also publishes and renews its fresh endorsement (default true)"
+
 // setMarkLatestRelease adds mark_latest_release to body only when the flag was set,
 // so an omitted flag defers to the controlplane default.
 func setMarkLatestRelease(cmd *cobra.Command, body map[string]any, value string) error {
@@ -868,6 +874,40 @@ func setMarkLatestRelease(cmd *cobra.Command, body map[string]any, value string)
 	}
 	body["mark_latest_release"] = v
 	return nil
+}
+
+// What a skipped endorsement leaves clients unable to verify.
+const (
+	endorsementTargetInstance  = "the instance"
+	endorsementTargetInstances = "instances that move to it"
+)
+
+// endorsementSkipped reports whether deploying tag publishes no fresh
+// endorsement because body opts out of marking it latest: the controlplane
+// endorses a non-debug release tag only when it also marks it latest.
+func endorsementSkipped(body map[string]any, tag string, debug bool) bool {
+	markLatest, set := body["mark_latest_release"].(bool)
+	return set && !markLatest && tag != "" && !debug
+}
+
+// lifecycleEndorsementSkipped is endorsementSkipped for a deploy or update
+// of c, where only a release tag new to the instance is endorsed.
+func lifecycleEndorsementSkipped(body map[string]any, c containerView) (string, bool) {
+	tag, _ := body["tag"].(string)
+	if tag == "" {
+		tag = c.CurrentTag
+	}
+	debug, set := body["debug"].(bool)
+	if !set {
+		debug = c.Debug
+	}
+	configBacked := c.ConfigName != "" || c.Source == containerSourceLocal
+	newTag := tag != c.CurrentTag || c.Status == statusCreated
+	return tag, !configBacked && newTag && endorsementSkipped(body, tag, debug)
+}
+
+func warnEndorsementSkipped(streams commandIO, tag, target string) {
+	fmt.Fprintf(streams.err, "%s with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for %s. Clients won't be able to verify %s once any existing endorsement expires, or right away if there is none.\n", askText("Warning:"), tag, target)
 }
 
 // confirmNonCCMode prints the same warning text the dashboard shows when a
@@ -1133,6 +1173,9 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 		fmt.Fprintf(commandStreams(cmd).err, "Last attempt failed: %s\n", humanVolumeMessage(c.ErrorMessage))
 		fmt.Fprintln(commandStreams(cmd).err, "Deploying again with the same settings; pass flags to change them.")
 	}
+	if tag, skipped := lifecycleEndorsementSkipped(body, *c); skipped {
+		warnEndorsementSkipped(commandStreams(cmd), tag, endorsementTargetInstance)
+	}
 	if len(requests) > 0 {
 		list, err := listVolumes(client)
 		if err != nil {
@@ -1213,6 +1256,11 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	// restart the container in place instead of moving it.
 	if moving && c.HostName == containerUpdateOpts.updateHost {
 		return fmt.Errorf("%s is already on host %s", c.Name, c.HostName)
+	}
+	// In JSON mode stderr carries the update plan, which already shows the
+	// opt-out, so the warning would corrupt it.
+	if tag, skipped := lifecycleEndorsementSkipped(body, *c); skipped && outputOpts.outputFormat != "json" {
+		warnEndorsementSkipped(commandStreams(cmd), tag, endorsementTargetInstance)
 	}
 	if containerUpdateOpts.updateDryRun {
 		review, err := planContainerUpdate(client, c.ID, body)
