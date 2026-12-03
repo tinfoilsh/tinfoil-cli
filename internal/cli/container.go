@@ -869,7 +869,7 @@ func setMarkLatestRelease(cmd *cobra.Command, body map[string]any, value string)
 // What a skipped endorsement leaves clients unable to verify.
 const (
 	endorsementTargetInstance  = "the instance"
-	endorsementTargetInstances = "the instances"
+	endorsementTargetInstances = "instances that move to it"
 )
 
 // endorsementSkipped reports whether deploying tag publishes no fresh
@@ -884,6 +884,9 @@ func endorsementSkipped(body map[string]any, tag string, debug bool) bool {
 // of c, where only a release tag new to the instance is endorsed.
 func lifecycleEndorsementSkipped(body map[string]any, c containerView) (string, bool) {
 	tag, _ := body["tag"].(string)
+	if tag == "" {
+		tag = c.CurrentTag
+	}
 	debug, set := body["debug"].(bool)
 	if !set {
 		debug = c.Debug

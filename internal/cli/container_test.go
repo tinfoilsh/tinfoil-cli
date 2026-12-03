@@ -209,7 +209,7 @@ func TestMarkLatestFalseWarnsWhenEndorsementIsSkipped(t *testing.T) {
 		debugStopped = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"stopped","current_tag":"v1","debug":true}`
 		registry     = `{"id":"` + testContainerID + `","name":"app","config_name":"acme/app","status":"stopped","current_tag":"v1"}`
 		instance     = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify the instance once any existing endorsement expires, or right away if there is none.\n"
-		instances    = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify the instances once any existing endorsement expires, or right away if there is none.\n"
+		instances    = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify instances that move to it once any existing endorsement expires, or right away if there is none.\n"
 	)
 	createArgs := []string{"container", "create", "app", "--repo", "acme/app", "--tag", "v2", "--no-wait", "-o", "table"}
 	deployArgs := []string{"container", "deploy", testContainerID, "--no-wait", "-o", "table"}
@@ -233,6 +233,7 @@ func TestMarkLatestFalseWarnsWhenEndorsementIsSkipped(t *testing.T) {
 		{name: "deploy of the saved tag", container: stopped, args: append(deployArgs, "--mark-latest=false")},
 		{name: "deploy of the current tag", container: stopped, args: append(deployArgs, "--tag", "v1", "--mark-latest=false")},
 		{name: "first deploy of the current tag", container: neverStarted, args: append(deployArgs, "--tag", "v2", "--mark-latest=false"), want: instance},
+		{name: "first deploy of the saved tag", container: neverStarted, args: append(deployArgs, "--mark-latest=false"), want: instance},
 		{name: "deploy marking latest", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=true")},
 		{name: "deploy by default", container: stopped, args: append(deployArgs, "--tag", "v2")},
 		{name: "deploy switching to debug", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false", "--debug=true")},
@@ -292,31 +293,42 @@ func TestMarkLatestFalseWarnsWhenEndorsementIsSkipped(t *testing.T) {
 }
 
 func TestEndorsementWarningKeepsJSONPlanOutputParseable(t *testing.T) {
-	commandState := newCommandFixture()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet:
-			io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","repo":"acme/app","status":"running","current_tag":"v1"}`)
-		case strings.HasSuffix(r.URL.Path, "/update/plan"):
-			writeTestUpdatePlan(t, w, r, testContainerID, "", updateStrategyBlueGreen)
-		default:
-			io.WriteString(w, `{}`)
-		}
-	}))
-	defer server.Close()
-	configureContainerPromotionTest(commandState, t, server.URL)
+	for _, args := range [][]string{
+		{"container", "update", testContainerID, "--tag", "v2", "--mark-latest=false", "--no-wait", "-o", "json"},
+		{"project", "update", "acme/app", "--tag", "v2", "--mark-latest=false", "-o", "json"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			commandState := newCommandFixture()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/projects":
+					io.WriteString(w, `[{"id":"project-1","repo":"acme/app"}]`)
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","repo":"acme/app","status":"running","current_tag":"v1"}`)
+				case r.URL.Path == "/api/containers/projects/project-1/update/plan":
+					writeTestUpdatePlan(t, w, r, testContainerID, "project-1", updateStrategyBlueGreen)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					writeTestUpdatePlan(t, w, r, testContainerID, "", updateStrategyBlueGreen)
+				case r.URL.Path == "/api/containers/projects/project-1/update":
+					io.WriteString(w, `{"results":[{"container_id":"`+testContainerID+`","name":"app","status":"updating"}]}`)
+				default:
+					io.WriteString(w, `{}`)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
 
-	stderr, err := captureTestStderr(func() error {
-		_, err := captureTestStdout(func() error {
-			return executeLifecycleCLI(commandState, t, "container", "update", testContainerID, "--tag", "v2", "--mark-latest=false", "--no-wait", "-o", "json")
+			stderr, err := captureTestStderr(func() error {
+				_, err := captureTestStdout(func() error { return executeLifecycleCLI(commandState, t, args...) })
+				return err
+			})
+			if err != nil {
+				t.Fatalf("run command: %v", err)
+			}
+			if !json.Valid(stderr) || !strings.Contains(string(stderr), `"mark_latest_release":false`) {
+				t.Fatalf("stderr is not the JSON plan alone:\n%s", stderr)
+			}
 		})
-		return err
-	})
-	if err != nil {
-		t.Fatalf("run command: %v", err)
-	}
-	if !json.Valid(stderr) || !strings.Contains(string(stderr), `"mark_latest_release":false`) {
-		t.Fatalf("stderr is not the JSON plan alone:\n%s", stderr)
 	}
 }
 
