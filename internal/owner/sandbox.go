@@ -79,6 +79,13 @@ type Sandbox struct {
 	owner     *sandboxOwner
 	profile   ConnectionInfo
 	noMonitor bool
+	boot      sandboxBoot
+}
+
+// sandboxBoot is the release its owner pins on a bunker's Perimeter identity.
+type sandboxBoot struct {
+	Source     string `json:"source"`
+	InstanceID string `json:"instance_id"`
 }
 
 // OpenSandbox transfers the Monitor connection to the returned sandbox session.
@@ -92,6 +99,9 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	dir, err := resourceDirectory(s.ConfigPath, scope, row.ID, row.Name)
 	if err != nil {
 		return nil, err
+	}
+	if monitor != nil && monitor.keys.member {
+		return s.openSandbox(ctx, scope, cp, target, binding, monitor, nil, dir, verifier)
 	}
 	keys, err := s.resolveResourceKeys(ctx, cp, scope, row, target.Environment[SandboxOwnerEnv], "sandbox", binding, dir, true)
 	if err != nil {
@@ -124,17 +134,27 @@ func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
 func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target *Workload, binding mkBinding, monitor *Monitor, keys *resourceKeys, dir string, verifier Verifier) (_ *Sandbox, err error) {
 	row := target.Container
 	noMonitor := monitor == nil
-	s := &Sandbox{service: service, box: row, ownerKey: target.Environment[SandboxOwnerEnv], noMonitor: noMonitor, binding: binding, keys: keys, monitor: monitor}
+	s := &Sandbox{service: service, box: row, ownerKey: target.Environment[SandboxOwnerEnv], noMonitor: noMonitor, binding: binding, keys: keys, monitor: monitor,
+		boot: sandboxBoot{Source: target.Pin.Project, InstanceID: *binding.InstanceID}}
 	defer func() {
-		if err != nil {
+		if err != nil && keys != nil {
 			keys.close()
 		}
 	}()
-	identity := keys.identity
-	if keys.mode == "tmk" {
+	var identity string
+	switch {
+	case keys == nil:
+		// A member logs in to its Perimeter's bunkers with its own key, and only to those the owner pinned.
+		if !monitor.records(s.boot) {
+			return nil, fmt.Errorf("the owner of its Perimeter has not pinned bunker %s at this release; ask them to open it", row.Name)
+		}
+		identity = monitor.keys.identity
+	case keys.mode == "tmk":
 		if identity, err = service.exportTMKIdentity(dir, keys.ownerSeed); err != nil {
 			return nil, err
 		}
+	default:
+		identity = keys.identity
 	}
 	resourceID := scope.ControlplaneURL + "/" + scope.OrgID + "/" + scope.UserID + "/" + row.ID
 	if noMonitor {
@@ -186,7 +206,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 // information after releasing the sandbox's in-memory keys.
 func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, m *Monitor, monitorID, id string, target *Workload, verifier Verifier) (*ConnectionInfo, error) {
 	row := &target.Container
-	if row.ID != id || row.ClerkUserID != scope.UserID || row.Status != "running" || !SandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
+	if row.ID != id || (!m.keys.member && row.ClerkUserID != scope.UserID) || row.Status != "running" || !SandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
 		return nil, errors.New("its inventory changed while re-linking")
 	}
 	if err := m.ValidateSandboxCustody(*row); err != nil {
@@ -199,6 +219,13 @@ func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *cont
 	dir, err := resourceDirectory(service.ConfigPath, scope, row.ID, row.Name)
 	if err != nil {
 		return nil, err
+	}
+	if m.keys.member {
+		s, err := service.openSandbox(ctx, scope, cp, target, binding, m, nil, dir, verifier)
+		if err != nil {
+			return nil, err
+		}
+		return &s.profile, nil
 	}
 	keys, err := service.resolveResourceKeys(ctx, cp, scope, *row, target.Environment[SandboxOwnerEnv], "sandbox", binding, dir, false)
 	if err != nil {
@@ -223,6 +250,11 @@ func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *cont
 	if host := authorizedKeyLine(m.hostKey); status.MonitorHostKey == nil || *status.MonitorHostKey != host {
 		service.notify(SandboxRelinking, row.Name)
 		if err := s.enrollSandbox(ctx, status.Volume, host); err != nil {
+			return nil, err
+		}
+	}
+	if !m.records(s.boot) {
+		if err := m.enrollAgent(ctx, row.Name, *status.MonitorIdentity, s.boot); err != nil {
 			return nil, err
 		}
 	}
@@ -262,6 +294,9 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 	if s.noMonitor {
 		return s.unlockDirect(ctx)
 	}
+	if s.keys == nil {
+		return nil
+	}
 	name := s.box.Name
 	status, err := s.status(ctx)
 	if err != nil {
@@ -272,6 +307,11 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 		agent = monitorIdentity(s.keys.monitorIdentitySeed)
 	}
 	host := authorizedKeyLine(s.monitor.hostKey)
+	if agent != "" && s.monitor.authorizes(agent) && !s.monitor.records(s.boot) {
+		if err := s.monitor.enrollAgent(ctx, name, agent, s.boot); err != nil {
+			return err
+		}
+	}
 	switch {
 	case status.MonitorIdentity != nil && *status.MonitorIdentity != agent:
 		return fmt.Errorf("bunker %s holds a different Perimeter identity than its saved keys", name)
@@ -283,7 +323,7 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 			agent = monitorIdentity(s.keys.monitorIdentitySeed)
 		}
 		s.service.notify(SandboxRegistering, name)
-		if err := s.monitor.enrollAgent(ctx, name, agent); err != nil {
+		if err := s.monitor.enrollAgent(ctx, name, agent, s.boot); err != nil {
 			return err
 		}
 		return s.enrollSandbox(ctx, status.Volume, host)

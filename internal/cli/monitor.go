@@ -116,6 +116,10 @@ func newMonitorOpenCommand(newScope scopeClientFactory, identityOpts *identityOp
 			for _, failure := range relinkSandboxes(commandStreams(cmd), identityOpts, rootOpts, trustOpts, cmd.Context(), scope, cp, m, row.ID) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Could not re-link %v\n", failure)
 			}
+			// Only the owner's session serves the local panel.
+			if m.Member() {
+				return nil
+			}
 			return serveMonitorPanel(cmd, m, "127.0.0.1:0", openBrowser)
 		},
 	}

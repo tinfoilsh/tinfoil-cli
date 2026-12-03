@@ -163,6 +163,8 @@ type Binding struct {
 	InstanceID  *string `json:"instance_id"`
 	VolumeID    *string `json:"volume_id"`
 	Bucket      *string `json:"bucket"`
+	// Owner is the measured owner key of the Perimeter a member key joined.
+	Owner *string `json:"owner,omitempty"`
 }
 
 type Resource struct {
@@ -194,9 +196,9 @@ func (r *Resource) validate() error {
 	if b := r.Binding; b != nil {
 		valid := accountPattern.MatchString(b.Account) && validLowerUUID(b.ContainerID)
 		if sandbox {
-			valid = valid && b.InstanceID != nil && validLowerUUID(*b.InstanceID) && b.VolumeID != nil && validLowerUUID(*b.VolumeID) && b.Bucket == nil
+			valid = valid && b.InstanceID != nil && validLowerUUID(*b.InstanceID) && b.VolumeID != nil && validLowerUUID(*b.VolumeID) && b.Bucket == nil && b.Owner == nil
 		} else {
-			valid = valid && b.InstanceID == nil && b.VolumeID == nil && (b.Bucket == nil || len(*b.Bucket) <= MaxBucketChars && printableASCII(*b.Bucket))
+			valid = valid && b.InstanceID == nil && b.VolumeID == nil && (b.Bucket == nil || len(*b.Bucket) <= MaxBucketChars && printableASCII(*b.Bucket)) && (b.Owner == nil || *b.Owner != "")
 		}
 		if !valid {
 			return fmt.Errorf("key %q has an invalid resource binding", r.KeyID)

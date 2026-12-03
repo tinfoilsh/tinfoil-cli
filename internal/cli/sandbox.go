@@ -278,7 +278,7 @@ func relinkSandboxes(streams commandIO, identityOpts *identityOptions, rootOpts 
 	}
 	var failures []error
 	for _, listed := range rows {
-		if listed.Repo != defaultSandboxRepo || listed.Debug || listed.Status != statusRunning || listed.ClerkUserID != scope.UserID || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
+		if listed.Repo != defaultSandboxRepo || listed.Debug || listed.Status != statusRunning || (!m.Member() && listed.ClerkUserID != scope.UserID) || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
 			continue
 		}
 		if err := relinkSandbox(streams, identityOpts, rootOpts, trustOpts, ctx, scope, cp, m, monitorID, listed.ID); err != nil && !errors.As(err, new(noLocalKeys)) {
@@ -293,7 +293,7 @@ func relinkSandbox(streams commandIO, identityOpts *identityOptions, rootOpts *r
 	if err != nil {
 		return err
 	}
-	if row.ID != id || row.ClerkUserID != scope.UserID || row.Status != statusRunning || !sandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
+	if row.ID != id || (!m.Member() && row.ClerkUserID != scope.UserID) || row.Status != statusRunning || !sandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
 		return errors.New("its inventory changed while re-linking")
 	}
 	if err := m.ValidateSandboxCustody(*row); err != nil {

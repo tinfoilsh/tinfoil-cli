@@ -202,6 +202,7 @@ type resourceKeys struct {
 	storageKey          []byte
 	monitorIdentitySeed []byte
 	minGeneration       uint64
+	member              bool
 	closeSigner         func()
 	mk                  *mkSession
 	keyID               string
@@ -233,6 +234,15 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		var saved mkResource
 		_, err = mk.update(ctx, func(p *mkPayload) error {
 			r := findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == owner })
+			bound := binding
+			if r == nil && kind == "monitor" {
+				// A key that joined this owner's Perimeter opens it as a member.
+				bound.Owner = &owner
+				r = findKey(p, func(r *mkResource) bool {
+					return r.Kind == kind && r.Binding != nil && reflect.DeepEqual(*r.Binding, bound)
+				})
+				keys.member = r != nil
+			}
 			if r == nil || r.Kind != kind {
 				return NoLocalKeys(fmt.Sprintf("your synced keys have no key for %s %s; it was created by another user or its keys were lost", label, row.Name))
 			}
@@ -240,8 +250,8 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 				return NoLocalKeys(row.Name + " was never opened")
 			}
 			if r.Binding == nil {
-				r.Binding = &binding
-			} else if !reflect.DeepEqual(*r.Binding, binding) {
+				r.Binding = &bound
+			} else if !reflect.DeepEqual(*r.Binding, bound) {
 				return fmt.Errorf("%s no longer matches the account, resource, volume or storage its keys are bound to", row.Name)
 			}
 			saved = *r
