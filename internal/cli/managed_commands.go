@@ -259,7 +259,8 @@ with those, storage keys are created on first open and kept only on that machine
 			if err != nil {
 				return err
 			}
-			body["owner_key_mode"], body["owner_public_key"] = mode, owner
+			body["owner_key_mode"] = mode
+			variables[map[string]string{"perimeter": monitorOwnerEnv, "bunker": sandboxOwnerEnv}[kind]] = owner
 			fmt.Fprintln(cmd.ErrOrStderr(), "Creating and publishing configuration. Storage remains billable until deleted.")
 			var created containerView
 			if _, err := client.do("POST", "/api/containers", nil, body, &created); err != nil {

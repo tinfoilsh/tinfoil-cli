@@ -203,11 +203,11 @@ func TestResourceKeysBindOnceAndNeverRegenerate(t *testing.T) {
 	_, err = mk.update(t.Context(), func(p *mkPayload) error { return addKey(p, saved) })
 	require.NoError(t, err)
 	instance, volume := "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
-	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", OwnerKeyMode: "tmk", OwnerPublicKey: saved.OwnerPublicKey}
+	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", OwnerKeyMode: "tmk"}
 	binding := mkBinding{Account: "personal", ContainerID: row.ID, InstanceID: &instance, VolumeID: &volume}
 	dir := t.TempDir()
 
-	resolved, err := resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", binding, dir, true)
+	resolved, err := resolveResourceKeys(t.Context(), cp, scope, row, saved.OwnerPublicKey, "sandbox", binding, dir, true)
 	require.NoError(t, err)
 	require.Equal(t, []byte(saved.StorageKey), resolved.storageKey)
 	require.Equal(t, []byte(saved.MonitorIdentitySeed), resolved.monitorIdentitySeed)
@@ -229,15 +229,13 @@ func TestResourceKeysBindOnceAndNeverRegenerate(t *testing.T) {
 	} {
 		changed := binding
 		change(&changed)
-		_, err := resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", changed, dir, true)
+		_, err := resolveResourceKeys(t.Context(), cp, scope, row, saved.OwnerPublicKey, "sandbox", changed, dir, true)
 		require.ErrorContains(t, err, "no longer matches", name)
 	}
 	revision := keys.revision
-	row.OwnerPublicKey = ed25519PublicKeyString(testSeed(t))
-	_, err = resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", binding, dir, true)
+	_, err = resolveResourceKeys(t.Context(), cp, scope, row, ed25519PublicKeyString(testSeed(t)), "sandbox", binding, dir, true)
 	require.ErrorContains(t, err, "no key for bunker work")
-	row.OwnerPublicKey = saved.OwnerPublicKey
-	_, err = resolveResourceKeys(t.Context(), cp, scope, row, "monitor", binding, dir, true)
+	_, err = resolveResourceKeys(t.Context(), cp, scope, row, saved.OwnerPublicKey, "monitor", binding, dir, true)
 	require.ErrorContains(t, err, "no key for Perimeter work")
 	require.Equal(t, revision, keys.revision, "missing keys are never manufactured")
 }
@@ -256,7 +254,7 @@ func TestUMKKeysStayLocalAndAreGeneratedOnlyOnce(t *testing.T) {
 	t.Cleanup(func() { attestSSHIdentity = previousIdentity })
 	require.NoError(t, ensureOwnerSSHKey(attestSSHIdentity, seed))
 
-	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", OwnerKeyMode: "umk", OwnerPublicKey: owner}
+	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", OwnerKeyMode: "umk"}
 	path, err := umkRecordPath(scope, row.ID)
 	require.NoError(t, err)
 	results := make(chan *umkRecord, 8)
@@ -277,7 +275,7 @@ func TestUMKKeysStayLocalAndAreGeneratedOnlyOnce(t *testing.T) {
 
 	instance, volume := "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
 	binding := mkBinding{Account: "personal", ContainerID: row.ID, InstanceID: &instance, VolumeID: &volume}
-	resolved, err := resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", binding, t.TempDir(), true)
+	resolved, err := resolveResourceKeys(t.Context(), cp, scope, row, owner, "sandbox", binding, t.TempDir(), true)
 	require.NoError(t, err)
 	require.Equal(t, []byte(winner.StorageKey), resolved.storageKey)
 	require.Equal(t, attestSSHIdentity, resolved.identity)
@@ -285,12 +283,12 @@ func TestUMKKeysStayLocalAndAreGeneratedOnlyOnce(t *testing.T) {
 	other := "44444444-4444-4444-8444-444444444444"
 	changed := binding
 	changed.VolumeID = &other
-	_, err = resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", changed, t.TempDir(), true)
+	_, err = resolveResourceKeys(t.Context(), cp, scope, row, owner, "sandbox", changed, t.TempDir(), true)
 	require.ErrorContains(t, err, "no longer matches")
 
 	// Without a local record, a UMK resource gets no secrets until non-use is proven.
 	require.NoError(t, os.Remove(path))
-	resolved, err = resolveResourceKeys(t.Context(), cp, scope, row, "sandbox", binding, t.TempDir(), true)
+	resolved, err = resolveResourceKeys(t.Context(), cp, scope, row, owner, "sandbox", binding, t.TempDir(), true)
 	require.NoError(t, err)
 	require.Nil(t, resolved.storageKey)
 	require.Nil(t, resolved.monitorIdentitySeed)

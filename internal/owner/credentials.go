@@ -210,8 +210,8 @@ func (k *resourceKeys) close() {
 	}
 }
 
-func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
-	if _, err := measuredOwner(row.OwnerPublicKey); err != nil {
+func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, owner, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
+	if _, err := measuredOwner(owner); err != nil {
 		return nil, err
 	}
 	keys := &resourceKeys{service: s, mode: row.OwnerKeyMode}
@@ -224,7 +224,7 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		}
 		var saved mkResource
 		_, err = mk.update(ctx, func(p *mkPayload) error {
-			r := findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == row.OwnerPublicKey })
+			r := findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == owner })
 			if r == nil || r.Kind != kind {
 				return NoLocalKeys(fmt.Sprintf("your synced keys have no key for %s %s; it was created by another user or its keys were lost", label, row.Name))
 			}
@@ -267,14 +267,14 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		case err != nil:
 			return nil, err
 		default:
-			if err := record.use(keys, kind, row.OwnerPublicKey, binding, bind); err != nil {
+			if err := record.use(keys, kind, owner, binding, bind); err != nil {
 				return nil, fmt.Errorf("%s: %w", keys.umkPath, err)
 			}
 		}
 		if err := statefile.PrepareDirectory(dir); err != nil {
 			return nil, err
 		}
-		keys.signer, keys.identity, keys.closeSigner, err = s.userSigner(label+" "+row.Name, row.OwnerPublicKey, dir)
+		keys.signer, keys.identity, keys.closeSigner, err = s.userSigner(label+" "+row.Name, owner, dir)
 		if err != nil {
 			keys.close()
 			return nil, err
