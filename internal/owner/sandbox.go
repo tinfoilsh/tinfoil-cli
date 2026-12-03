@@ -35,7 +35,7 @@ const (
 // The fixed endpoint is usable only with an explicit matching alias policy.
 func SandboxNetworkMatches(row controlplane.Container) bool {
 	policy := row.NetworkPolicy
-	if policy == nil || policy.Public || policy.EgressMode != "restricted" || len(policy.Egress) != 1 {
+	if policy == nil || policy.Public || policy.EgressMode != "restricted" || len(policy.Egress) != 1 || len(policy.Destinations) != 0 {
 		return false
 	}
 	peer := policy.Egress[0]

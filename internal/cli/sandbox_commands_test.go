@@ -86,7 +86,8 @@ func TestSandboxRequiresRestrictedAliasBeforeStoppingOrDeploying(t *testing.T) {
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: "other", Port: 22, Alias: peer.Alias}}},
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: monitorID, Port: 22, Alias: &containerAlias{IP: "100.127.255.253", Port: 22}}}},
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: monitorID, Port: 22, Alias: &containerAlias{IP: "10.254.0.1", Port: 23}}}},
-		{EgressMode: "restricted", Egress: []containerPeer{peer, peer}}} {
+		{EgressMode: "restricted", Egress: []containerPeer{peer, peer}},
+		{EgressMode: "restricted", Egress: []containerPeer{peer}, Destinations: []containerDestination{{CIDR: "8.8.8.0/24", Protocol: "tcp", Port: 443}}}} {
 		row.NetworkPolicy = policy
 		for _, state := range []string{statusRunning, statusStopped} {
 			row.Status = state
