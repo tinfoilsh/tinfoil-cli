@@ -133,6 +133,9 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
   tinfoil container create app --config tinfoil-config.yml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if rootOpts.localConfigFile == "" && containerCreateOpts.createSource != containerSourceLocal && containerCreateOpts.createTag == "" && containerCreateOpts.createRevision == "" {
+				return fmt.Errorf("at least one of the flags --config, --tag, --revision is required")
+			}
 			if rootOpts.localConfigFile != "" {
 				if cmd.Flags().Changed("source") && containerCreateOpts.createSource != containerSourceLocal {
 					return fmt.Errorf("--config requires --source local")
@@ -437,6 +440,8 @@ To change a running container, use "tinfoil container update".`,
 	}
 	containerDeployCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployTag, "tag", "", "Deploy a different release tag than the saved one")
+	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployRevision, "revision", "", "Deploy a different registry version, or GitHub release tag, than the saved one")
+	containerDeployCmd.MarkFlagsMutuallyExclusive("tag", "revision")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deployVariables, "variable", nil, "Replace the saved environment variables with KEY=VALUE pairs; may be repeated")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
@@ -497,6 +502,8 @@ them, then run "tinfoil container deploy --host".`,
 	}
 	containerUpdateCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateTag, "tag", "", "Release tag to update to")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateRevision, "revision", "", "Registry version, or GitHub release tag, to update to")
+	containerUpdateCmd.MarkFlagsMutuallyExclusive("tag", "revision")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateVariables, "variable", nil, "Replace the saved environment variables with KEY=VALUE pairs; may be repeated")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateSecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateSSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
@@ -800,7 +807,25 @@ func parseKeyValues(in []string) (map[string]string, error) {
 
 // moveExclusiveFlags are the update flags a host move cannot be combined
 // with: the controlplane accepts a move only as the sole change.
-var moveExclusiveFlags = []string{"tag", "variable", "secret", "ssh-key", "debug", "hold", "mark-latest", "custom-domain"}
+var moveExclusiveFlags = []string{"tag", "revision", "variable", "secret", "ssh-key", "debug", "hold", "mark-latest", "custom-domain"}
+
+// setLifecycleVersion sends the requested version under the name the
+// container's config source uses: revision for a registry config, tag otherwise.
+func setLifecycleVersion(body map[string]any, revision string, c containerView) error {
+	registry := c.Source == containerSourceRegistry
+	if registry && body["tag"] != nil {
+		return fmt.Errorf("use --revision instead of --tag for registry configs")
+	}
+	if revision == "" {
+		return nil
+	}
+	if registry {
+		body["revision"] = revision
+	} else {
+		body["tag"] = revision
+	}
+	return nil
+}
 
 // buildLifecycleBody assembles the request body shared by /deploy and
 // /update. Only fields whose flag was set on the command line are included
@@ -1129,6 +1154,9 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
 		return err
 	}
+	if err := setLifecycleVersion(body, containerDeployOpts.deployRevision, *c); err != nil {
+		return err
+	}
 	if c.Status == statusFailed && c.ErrorMessage != "" && outputOpts.outputFormat != "json" {
 		fmt.Fprintf(commandStreams(cmd).err, "Last attempt failed: %s\n", humanVolumeMessage(c.ErrorMessage))
 		fmt.Fprintln(commandStreams(cmd).err, "Deploying again with the same settings; pass flags to change them.")
@@ -1207,6 +1235,9 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 		return err
 	}
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
+		return err
+	}
+	if err := setLifecycleVersion(body, containerUpdateOpts.updateRevision, *c); err != nil {
 		return err
 	}
 	// The controlplane treats the current host as no host change, which would
