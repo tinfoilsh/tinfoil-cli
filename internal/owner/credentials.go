@@ -3,7 +3,10 @@ package owner
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
@@ -170,7 +173,16 @@ func newResourceKey(kind string) mkResource {
 		rand.Read(key)
 		return key
 	}
-	r := mkResource{KeyID: randomB64U(16), Kind: kind, AttemptID: randomB64U(16), OwnerSeed: random(), StorageKey: random()}
+	owner, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	defer keybundle.WipeOwnerKey(owner)
+	seed, err := owner.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	r := mkResource{KeyID: randomB64U(16), Kind: kind, AttemptID: randomB64U(16), OwnerSeed: seed, StorageKey: random()}
 	r.OwnerPublicKey = keybundle.PublicKeyString(r.OwnerSeed)
 	if kind == "sandbox" {
 		r.MonitorIdentitySeed = random()
@@ -185,7 +197,7 @@ type resourceKeys struct {
 	mode                string
 	signer              ssh.Signer
 	identity            string
-	ownerPrivate        ed25519.PrivateKey
+	ownerPrivate        crypto.Signer
 	ownerSeed           []byte
 	storageKey          []byte
 	monitorIdentitySeed []byte
@@ -197,7 +209,7 @@ type resourceKeys struct {
 }
 
 func (k *resourceKeys) close() {
-	clear(k.ownerPrivate)
+	keybundle.WipeOwnerKey(k.ownerPrivate)
 	clear(k.ownerSeed)
 	clear(k.storageKey)
 	clear(k.monitorIdentitySeed)
@@ -206,8 +218,8 @@ func (k *resourceKeys) close() {
 	}
 }
 
-func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
-	if _, err := measuredOwner(row.OwnerPublicKey); err != nil {
+func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, owner, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
+	if _, err := measuredOwner(owner); err != nil {
 		return nil, err
 	}
 	keys := &resourceKeys{service: s, mode: row.OwnerKeyMode}
@@ -220,7 +232,7 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		}
 		var saved mkResource
 		_, err = mk.update(ctx, func(p *mkPayload) error {
-			r := findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == row.OwnerPublicKey })
+			r := findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == owner })
 			if r == nil || r.Kind != kind {
 				return NoLocalKeys(fmt.Sprintf("your synced keys have no key for %s %s; it was created by another user or its keys were lost", label, row.Name))
 			}
@@ -243,8 +255,12 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		if saved.MinGeneration != nil {
 			keys.minGeneration = *saved.MinGeneration
 		}
-		keys.ownerPrivate = ed25519.NewKeyFromSeed(keys.ownerSeed)
-		keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate)
+		private, err := keybundle.OwnerKey(keys.ownerSeed)
+		if err != nil {
+			return nil, err
+		}
+		keys.ownerPrivate = private
+		keys.signer, err = ssh.NewSignerFromKey(private)
 		return keys, err
 	case "umk":
 		var err error
@@ -259,14 +275,14 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		case err != nil:
 			return nil, err
 		default:
-			if err := record.use(keys, kind, row.OwnerPublicKey, binding, bind); err != nil {
+			if err := record.use(keys, kind, owner, binding, bind); err != nil {
 				return nil, fmt.Errorf("%s: %w", keys.umkPath, err)
 			}
 		}
 		if err := statefile.PrepareDirectory(dir); err != nil {
 			return nil, err
 		}
-		keys.signer, keys.identity, keys.closeSigner, err = s.userSigner(label+" "+row.Name, row.OwnerPublicKey, dir)
+		keys.signer, keys.identity, keys.closeSigner, err = s.userSigner(label+" "+row.Name, owner, dir)
 		if err != nil {
 			keys.close()
 			return nil, err
@@ -407,8 +423,11 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 			rand.Read(seed)
 			defer clear(seed)
 		}
-		private := ed25519.NewKeyFromSeed(seed)
-		defer clear(private)
+		private, keyErr := keybundle.OwnerKey(seed)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		defer keybundle.WipeOwnerKey(private)
 		block, marshalErr := ssh.MarshalPrivateKey(private, "")
 		if marshalErr != nil {
 			return nil, marshalErr
@@ -429,8 +448,11 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 		return nil, err
 	}
 	if ownerSeed != nil {
-		private := ed25519.NewKeyFromSeed(ownerSeed)
-		defer clear(private)
+		private, err := keybundle.OwnerKey(ownerSeed)
+		if err != nil {
+			return nil, err
+		}
+		defer keybundle.WipeOwnerKey(private)
 		key, _ := ssh.NewPublicKey(private.Public())
 		if !bytes.Equal(signer.PublicKey().Marshal(), key.Marshal()) {
 			return nil, errors.New("saved SSH identity does not match the measured owner key")
@@ -440,11 +462,18 @@ func ensureSSHIdentity(path string, seed []byte) (ssh.Signer, error) {
 }
 
 func measuredOwner(value string) (ssh.PublicKey, error) {
-	raw, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(value, "ed25519:"))
-	if err != nil || !strings.HasPrefix(value, "ed25519:") || len(raw) != ed25519.PublicKeySize {
-		return nil, errors.New("workload requires a measured Ed25519 owner public key")
+	if encoded, legacy := strings.CutPrefix(value, "ed25519:"); legacy {
+		raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return nil, errors.New("workload requires a measured Ed25519 owner public key")
+		}
+		return ssh.NewPublicKey(ed25519.PublicKey(raw))
 	}
-	return ssh.NewPublicKey(ed25519.PublicKey(raw))
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || authorizedKeyLine(key) != value {
+		return nil, errors.New("workload requires one measured SSH owner public key without options or a comment")
+	}
+	return key, nil
 }
 
 // A public identity file selects an ssh-agent key without copying its private key.

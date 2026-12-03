@@ -2,10 +2,13 @@ package keybundle
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hpke"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,6 +20,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -115,10 +120,41 @@ func ownerKeyString(public ed25519.PublicKey) string {
 	return "ed25519:" + base64.StdEncoding.EncodeToString(public)
 }
 
+// OwnerKey reads an owner seed: a P-384 secret key, or the Ed25519 seed of an older resource.
+func OwnerKey(seed []byte) (crypto.Signer, error) {
+	if len(seed) == ed25519.SeedSize {
+		return ed25519.NewKeyFromSeed(seed), nil
+	}
+	private, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), seed)
+	if err != nil {
+		return nil, err
+	}
+	return private, nil
+}
+
+// WipeOwnerKey zeroes the private scalar of a key from OwnerKey.
+func WipeOwnerKey(key crypto.Signer) {
+	switch key := key.(type) {
+	case ed25519.PrivateKey:
+		clear(key)
+	case *ecdsa.PrivateKey:
+		clear(key.D.Bits())
+	}
+}
+
+// PublicKeyString is the spelling a seed's resource measures: an SSH line, or
+// the form older resources use. An invalid seed has none.
 func PublicKeyString(seed []byte) string {
-	private := ed25519.NewKeyFromSeed(seed)
-	defer clear(private)
-	return ownerKeyString(private.Public().(ed25519.PublicKey))
+	private, _ := OwnerKey(seed)
+	defer WipeOwnerKey(private)
+	switch private := private.(type) {
+	case ed25519.PrivateKey:
+		return ownerKeyString(private.Public().(ed25519.PublicKey))
+	case *ecdsa.PrivateKey:
+		public, _ := ssh.NewPublicKey(&private.PublicKey)
+		return strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(public)), "\n")
+	}
+	return ""
 }
 
 type Binding struct {
@@ -149,7 +185,7 @@ type Payload struct {
 func (r *Resource) validate() error {
 	sandbox := r.Kind == "sandbox"
 	if !ValidID16(r.KeyID) || !ValidID16(r.AttemptID) || (!sandbox && r.Kind != "monitor") ||
-		len(r.OwnerSeed) != ed25519.SeedSize || len(r.StorageKey) != 32 ||
+		r.OwnerPublicKey == "" || len(r.StorageKey) != 32 ||
 		r.OwnerPublicKey != PublicKeyString(r.OwnerSeed) ||
 		sandbox != (len(r.MonitorIdentitySeed) == ed25519.SeedSize) || (!sandbox && r.MonitorIdentitySeed != nil) ||
 		sandbox != (r.MinGeneration == nil) || (r.MinGeneration != nil && *r.MinGeneration > MaxSafeInteger) {

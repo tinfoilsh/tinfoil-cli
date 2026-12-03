@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -261,7 +259,8 @@ with those, storage keys are created on first open and kept only on that machine
 			if err != nil {
 				return err
 			}
-			body["owner_key_mode"], body["owner_public_key"] = mode, owner
+			body["owner_key_mode"] = mode
+			variables[map[string]string{"perimeter": monitorOwnerEnv, "bunker": sandboxOwnerEnv}[kind]] = owner
 			fmt.Fprintln(cmd.ErrOrStderr(), "Creating and publishing configuration. Storage remains billable until deleted.")
 			var created containerView
 			if _, err := client.do("POST", "/api/containers", nil, body, &created); err != nil {
@@ -357,8 +356,7 @@ func creationOwnerKey(publicFile, identity string) (string, error) {
 	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 || key.Type() != ssh.KeyAlgoED25519 {
 		return "", errors.New("owner must be one Ed25519 SSH public key without authorized_keys options")
 	}
-	public := key.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey)
-	return "ed25519:" + base64.StdEncoding.EncodeToString(public), nil
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
 func managedRepo(kind string) string {

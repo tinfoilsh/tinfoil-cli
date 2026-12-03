@@ -89,8 +89,7 @@ type Container struct {
 	VolumeSlots []VolumeSlot      `json:"volume_slots,omitempty"`
 	Volumes     map[string]string `json:"volumes,omitempty"`
 
-	OwnerKeyMode   string `json:"owner_key_mode,omitempty"`
-	OwnerPublicKey string `json:"owner_public_key,omitempty"`
+	OwnerKeyMode string `json:"owner_key_mode,omitempty"`
 }
 
 type CandidateConfig struct {

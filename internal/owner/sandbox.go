@@ -71,6 +71,7 @@ const (
 type Sandbox struct {
 	service   *Service
 	box       controlplane.Container
+	ownerKey  string
 	keys      *resourceKeys
 	binding   mkBinding
 	expires   time.Time
@@ -92,7 +93,7 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	if err != nil {
 		return nil, err
 	}
-	keys, err := s.resolveResourceKeys(ctx, cp, scope, row, "sandbox", binding, dir, true)
+	keys, err := s.resolveResourceKeys(ctx, cp, scope, row, target.Environment[SandboxOwnerEnv], "sandbox", binding, dir, true)
 	if err != nil {
 		return nil, err
 	}
@@ -111,9 +112,6 @@ func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
 	if !validLowerUUID(instance) {
 		return mkBinding{}, errors.New("bunker release lacks a measured instance ID; use compatible templates")
 	}
-	if env[SandboxOwnerEnv] != row.OwnerPublicKey {
-		return mkBinding{}, errors.New("bunker's measured owner is not its owner key")
-	}
 	if err := ValidateSandboxNetwork(row, env); err != nil {
 		return mkBinding{}, err
 	}
@@ -126,7 +124,7 @@ func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
 func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target *Workload, binding mkBinding, monitor *Monitor, keys *resourceKeys, dir string, verifier Verifier) (_ *Sandbox, err error) {
 	row := target.Container
 	noMonitor := monitor == nil
-	s := &Sandbox{service: service, box: row, noMonitor: noMonitor, binding: binding, keys: keys, monitor: monitor}
+	s := &Sandbox{service: service, box: row, ownerKey: target.Environment[SandboxOwnerEnv], noMonitor: noMonitor, binding: binding, keys: keys, monitor: monitor}
 	defer func() {
 		if err != nil {
 			keys.close()
@@ -202,7 +200,7 @@ func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *cont
 	if err != nil {
 		return nil, err
 	}
-	keys, err := service.resolveResourceKeys(ctx, cp, scope, *row, "sandbox", binding, dir, false)
+	keys, err := service.resolveResourceKeys(ctx, cp, scope, *row, target.Environment[SandboxOwnerEnv], "sandbox", binding, dir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +277,7 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 		return fmt.Errorf("bunker %s holds a different Perimeter identity than its saved keys", name)
 	case status.MonitorIdentity == nil && (agent == "" || !s.monitor.authorizes(agent)):
 		if s.keys.storageKey == nil {
-			if err := s.keys.generateUMKKeys("sandbox", s.box.OwnerPublicKey, s.binding); err != nil {
+			if err := s.keys.generateUMKKeys("sandbox", s.ownerKey, s.binding); err != nil {
 				return err
 			}
 			agent = monitorIdentity(s.keys.monitorIdentitySeed)
@@ -474,7 +472,7 @@ func (s *Sandbox) unlockDirect(ctx context.Context) error {
 		return fmt.Errorf("unexpected workspace status %q", volume)
 	}
 	if s.keys.storageKey == nil {
-		if err := s.keys.generateUMKKeys("sandbox", s.box.OwnerPublicKey, s.binding); err != nil {
+		if err := s.keys.generateUMKKeys("sandbox", s.ownerKey, s.binding); err != nil {
 			return err
 		}
 	}
