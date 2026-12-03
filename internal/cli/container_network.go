@@ -109,6 +109,8 @@ starts from public inbound access and unrestricted egress.`,
 					return err
 				}
 				raw = apiErr.Body
+			} else if err != nil {
+				return err
 			}
 			if renderErr := renderContainerNetwork(commandStreams(cmd), outputOpts, client, *c, raw); renderErr != nil {
 				return renderErr
