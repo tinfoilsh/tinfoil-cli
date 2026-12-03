@@ -21,10 +21,13 @@ const (
 	networkProtocolTCP              = "tcp"
 	networkProtocolUDP              = "udp"
 	networkDestinationMinPrefixBits = 16
+	networkAliasMaxFirstOctet       = 240
 	networkPolicyPending            = "pending"
 	networkPolicyUnknown            = "unknown"
 	networkPolicyStopped            = "stopped"
 )
+
+var reservedAliasIPs = []string{"1.1.1.1", "1.0.0.1"}
 
 var networkPolicyFlags = []string{"public", "private", "egress", "allow", "allow-container", "remove", "remove-container"}
 
@@ -66,7 +69,7 @@ func newContainerNetworkCommand(newClient authenticatedClientFactory, outputOpts
 		Long: `Changes apply on top of the saved policy. A container without a saved policy
 starts from public inbound access and unrestricted egress.`,
 		Example: `  Allow only HTTPS to one range and SSH to another container
-  tinfoil container network set app --egress restricted --allow 192.200.0.0/24:443=controlplane.tailscale.com --allow-container db:22
+  tinfoil container network set app --egress restricted --allow 192.200.0.0/24:443=controlplane.tailscale.com --allow-container db:5432@10.254.0.1
 
   Stop accepting traffic from the internet
   tinfoil container network set app --private`,
@@ -125,7 +128,7 @@ func addNetworkPolicyFlags(cmd *cobra.Command, opts *networkPolicyOptions) {
 	cmd.Flags().BoolVar(&opts.private, "private", false, "Stop accepting inbound traffic from the internet")
 	cmd.MarkFlagsMutuallyExclusive("public", "private")
 	cmd.Flags().StringVar(&opts.egress, "egress", "", "Outbound access: restricted (only allowed containers and destinations) or unrestricted")
-	cmd.Flags().StringArrayVar(&opts.allowContainers, "allow-container", nil, "Allow connections to a container you own, as <name|id>:<port>; may be repeated")
+	cmd.Flags().StringArrayVar(&opts.allowContainers, "allow-container", nil, "Allow a private connection to a container you own, as <name|id>:<port>@<ip>; this container reaches it at <ip>:<port>")
 	cmd.Flags().StringArrayVar(&opts.allow, "allow", nil, "Allow a public IPv4 destination, as <cidr>[/tcp|/udp]:<port>[=<hostname>] (default tcp; the hostname resolves only to addresses in the range); may be repeated")
 }
 
@@ -166,7 +169,14 @@ func (opts *networkPolicyOptions) apply(client *cpClient, policy *containerNetwo
 		}
 	}
 	for _, raw := range opts.allowContainers {
-		ref, port, err := parseContainerPort(raw, true)
+		target, aliasIP, ok := strings.Cut(raw, "@")
+		if !ok {
+			return fmt.Errorf("--allow-container %q: expected <name|id>:<port>@<ip>, the address this container connects to", raw)
+		}
+		if ip, err := netip.ParseAddr(aliasIP); err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= networkAliasMaxFirstOctet || slices.Contains(reservedAliasIPs, aliasIP) {
+			return fmt.Errorf("--allow-container %q: %q must be a unicast IPv4 address such as 10.254.0.1", raw, aliasIP)
+		}
+		ref, port, err := parseContainerPort(target, true)
 		if err != nil {
 			return fmt.Errorf("--allow-container: %w", err)
 		}
@@ -174,9 +184,19 @@ func (opts *networkPolicyOptions) apply(client *cpClient, policy *containerNetwo
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(policy.Egress, func(p containerPeer) bool { return p.ContainerID == peer.ID && p.Port == port }) {
-			policy.Egress = append(policy.Egress, containerPeer{ContainerID: peer.ID, Port: port})
+		policy.Egress = append(slices.DeleteFunc(policy.Egress, func(p containerPeer) bool { return p.ContainerID == peer.ID && p.Port == port }),
+			containerPeer{ContainerID: peer.ID, Port: port, Alias: &containerAlias{IP: aliasIP, Port: port}})
+	}
+	frontends := map[containerAlias]bool{}
+	for _, p := range policy.Egress {
+		if p.Alias == nil {
+			continue
 		}
+		frontend := containerAlias{IP: p.Alias.IP, Port: p.Alias.Port}
+		if frontends[frontend] {
+			return fmt.Errorf("two allowed containers use %s:%d; give each its own address", frontend.IP, frontend.Port)
+		}
+		frontends[frontend] = true
 	}
 	for _, raw := range opts.allow {
 		d, err := parseNetworkDestination(raw)
@@ -280,7 +300,7 @@ func renderContainerNetwork(streams commandIO, outputOpts *outputOptions, client
 		}
 		alias := ""
 		if peer.Alias != nil {
-			alias = fmt.Sprintf(" via %s:%d", peer.Alias.IP, peer.Alias.Port)
+			alias = fmt.Sprintf(", reached at %s:%d", peer.Alias.IP, peer.Alias.Port)
 		}
 		fmt.Fprintf(streams.out, "%s%s port %d%s\n", label, name, peer.Port, alias)
 		label = strings.Repeat(" ", len(label))
