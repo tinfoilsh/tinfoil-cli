@@ -61,6 +61,7 @@ const (
 	sandboxOwnerRequest  = "sudo -n -- curl -sS --fail-with-body --unix-socket /run/workspace/owner.sock http://sandbox"
 	sandboxStatusCommand = sandboxOwnerRequest + "/status"
 	sandboxEnrollCommand = sandboxOwnerRequest + "/enroll --data-binary @-"
+	sandboxMemberCommand = sandboxOwnerRequest + "/members"
 	sandboxAttestPath    = "/api/containers/%s/owner/attestation"
 
 	// Monitor routes to a sandbox boot by a name derived from its SSH host key.
@@ -139,23 +140,11 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 	resourceID := scope.ControlplaneURL + "/" + scope.OrgID + "/" + scope.UserID + "/" + row.ID
 	if noMonitor {
 		defer service.progress(SandboxVerifying, row.Domain)()
-		nonce, err := document.RandomNonce()
+		host, err := s.attestDirect(ctx, cp, target.Pin, verifier)
 		if err != nil {
 			return nil, err
 		}
-		var doc json.RawMessage
-		if _, err := cp.Do(ctx, http.MethodGet, controlplane.Pathf(sandboxAttestPath, row.ID), url.Values{"nonce": {hex.EncodeToString(nonce)}}, nil, nil, &doc); err != nil {
-			return nil, err
-		}
-		verified, err := verifier.RelayEvidence(target.Pin, doc, nonce)
-		if err != nil {
-			return nil, err
-		}
-		host, err := connection.EndorsedHostKey(row.Domain, verified)
-		if err != nil {
-			return nil, err
-		}
-		s.expires = verified.FreshnessExpiresAt()
+		s.owner = &sandboxOwner{instance: *binding.InstanceID, dial: s.dial, expires: s.expires}
 		s.profile = ConnectionInfo{Name: row.Name, HostName: row.Domain, Port: row.SSHPort, HostKeyAlias: row.Domain,
 			User: SandboxLoginUser, IdentityFile: identity, HostKey: host, ResourceID: resourceID}
 		service.notify(SandboxDirectVerified, row.Name)
@@ -179,6 +168,60 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 	s.profile = ConnectionInfo{Name: row.Name, HostName: routeName(host), Port: defaultSSHPort, HostKeyAlias: row.Domain,
 		User: SandboxLoginUser, IdentityFile: identity, HostKey: host, ResourceID: resourceID,
 		Jump: monitorJump(row.Name, address, portNumber, monitor.dir, monitor.hostKey, monitor.domain)}
+	return s, nil
+}
+
+// attestDirect verifies the attestation Controlplane relays, which reaches a running bunker with or without a Perimeter.
+func (s *Sandbox) attestDirect(ctx context.Context, cp *controlplane.Client, pin verify.Pin, verifier Verifier) (ssh.PublicKey, error) {
+	nonce, err := document.RandomNonce()
+	if err != nil {
+		return nil, err
+	}
+	var doc json.RawMessage
+	if _, err := cp.Do(ctx, http.MethodGet, controlplane.Pathf(sandboxAttestPath, s.box.ID), url.Values{"nonce": {hex.EncodeToString(nonce)}}, nil, nil, &doc); err != nil {
+		return nil, err
+	}
+	verified, err := verifier.RelayEvidence(pin, doc, nonce)
+	if err != nil {
+		return nil, err
+	}
+	s.expires = verified.FreshnessExpiresAt()
+	return connection.EndorsedHostKey(s.box.Domain, verified)
+}
+
+// MemberSandbox verifies a bunker whose owner added this user's SSH key. It trusts the bunker only if it
+// measures the owner key that owner gave, and uses a Perimeter only as the hop to its SSH.
+func (service *Service) MemberSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target, perimeter *Workload, owner string, verifier Verifier) (*Sandbox, error) {
+	row := target.Container
+	if target.Environment[SandboxOwnerEnv] != owner {
+		return nil, fmt.Errorf("bunker %s does not measure the owner key you were given", row.Name)
+	}
+	if _, err := SandboxBinding(scope, target); err != nil {
+		return nil, err
+	}
+	s := &Sandbox{service: service, box: row}
+	stop := service.progress(SandboxVerifying, row.Domain)
+	host, err := s.attestDirect(ctx, cp, target.Pin, verifier)
+	stop()
+	if err != nil {
+		return nil, err
+	}
+	service.notify(SandboxVerified, row.Name)
+	s.profile = ConnectionInfo{Name: row.Name, HostName: row.Domain, Port: row.SSHPort, HostKeyAlias: row.Domain, User: SandboxLoginUser,
+		IdentityFile: service.IdentityFile, HostKey: host, ResourceID: scope.ControlplaneURL + "/" + scope.OrgID + "/" + scope.UserID + "/" + row.ID}
+	if perimeter == nil {
+		return s, nil
+	}
+	if err := requireRunningConnection("Perimeter", perimeter.Container); err != nil {
+		return nil, err
+	}
+	hop, err := verifier.MonitorHost(perimeter.Domain, perimeter.Pin)
+	if err != nil {
+		return nil, err
+	}
+	s.profile.HostName, s.profile.Port = routeName(host), defaultSSHPort
+	s.profile.Jump = &ConnectionInfo{Name: row.Name + MonitorJumpSuffix, HostName: perimeter.Domain, Port: perimeter.SSHPort, User: MonitorSSHUser,
+		IdentityFile: service.IdentityFile, HostKey: hop, HostKeyAlias: perimeter.Domain}
 	return s, nil
 }
 
@@ -256,6 +299,10 @@ type sandboxStatus struct {
 }
 
 func (s *Sandbox) Enroll(ctx context.Context) error {
+	// A member only logs in; its owner enrolls and unlocks the bunker.
+	if s.keys == nil {
+		return nil
+	}
 	if !time.Now().Before(s.expires) {
 		return errors.New("bunker attestation expired; verify it again before unlocking")
 	}
@@ -296,6 +343,17 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 		return s.enrollSandbox(ctx, status.Volume, host)
 	}
 	return nil
+}
+
+// Members adds or removes one SSH key, unless change is empty, and lists the keys that may log in besides the owner's.
+func (s *Sandbox) Members(ctx context.Context, change, key string) ([]string, error) {
+	command, input := sandboxMemberCommand, any(nil)
+	if change != "" {
+		command, input = sandboxMemberCommand+"/"+change+" --data-binary @-", map[string]string{"key": key}
+	}
+	var keys []string
+	err := s.owner.call(ctx, command, input, &keys)
+	return keys, err
 }
 
 func (s *Sandbox) status(ctx context.Context) (sandboxStatus, error) {

@@ -49,10 +49,10 @@ A reboot rotates the key, so rerun this after one.`,
 			}
 			if target.container != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s.\n", target.name, statusLabel(target.container.Status))
-				switch target.container.Repo {
-				case monitorRepo:
+				switch {
+				case target.container.Repo == monitorRepo:
 					return fmt.Errorf("Perimeter has no interactive shell; use tinfoil perimeter open %s", target.name)
-				case defaultSandboxRepo:
+				case isSandboxRow(*target.container):
 					if attestSSHOpts.attestSSHHost != "" || attestSSHOpts.attestSSHPort != 0 {
 						return errors.New("managed bunkers use their configured SSH endpoint")
 					}
@@ -83,6 +83,9 @@ A reboot rotates the key, so rerun this after one.`,
 					return nil
 				}
 			}
+			if identityOpts.bunkerOwner != "" {
+				return errors.New("--owner-key applies only to bunkers")
+			}
 			profile := sshProfile{name: attestSSHOpts.attestSSHName, hostName: nativeSSHHost(target, attestSSHOpts.attestSSHHost), port: sshTargetPort(target, attestSSHOpts.attestSSHPort), user: attestSSHOpts.attestSSHUser, identityFile: identityOpts.attestSSHIdentity}
 			if profile.name == "" {
 				profile.name = target.name
@@ -110,6 +113,7 @@ A reboot rotates the key, so rerun this after one.`,
 	flags.StringVar(&attestSSHOpts.attestSSHUser, "user", "root", "Login user written to the profile")
 	flags.UintVar(&attestSSHOpts.attestSSHPort, "ssh-port", 0, "Port ssh dials (default: the container's published SSH port, else 22)")
 	flags.StringVar(&identityOpts.attestSSHIdentity, "identity", "", "IdentityFile written to the profile")
+	flags.StringVar(&identityOpts.bunkerOwner, "owner-key", "", "Log in to another user's bunker as a member, trusting it only if it measures this owner key its owner gave you")
 	flags.BoolVar(&attestSSHOpts.attestSSHInstall, "install", false, "Write the profile under ~/.ssh/tinfoil instead of printing it")
 	flags.BoolVar(&attestSSHOpts.attestSSHYes, "yes", false, "Add Include "+sshIncludeGlob+" to ~/.ssh/config without prompting")
 	addTrustDangerousFlag(trustOpts, attestSSHCmd)

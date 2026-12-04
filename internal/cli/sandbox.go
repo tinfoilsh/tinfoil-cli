@@ -20,6 +20,7 @@ const (
 	defaultSandboxRepo = owner.DefaultSandboxRepo
 	sandboxLoginUser   = owner.SandboxLoginUser
 	sandboxOwnerEnv    = owner.SandboxOwnerEnv
+	sandboxInstanceEnv = "SANDBOX_INSTANCE_ID"
 	tmkOwnerKeyName    = owner.TMKOwnerKeyName
 	monitorSSHUser     = owner.MonitorSSHUser
 	monitorJumpSuffix  = owner.MonitorJumpSuffix
@@ -48,8 +49,60 @@ func newSandboxCommand(pollingOpts *pollingOptions, newClient authenticatedClien
 	sandboxCmd := &cobra.Command{
 		Use: "bunker", Aliases: []string{"bunkers"}, Short: "Manage your confidential bunkers",
 	}
-	sandboxCmd.AddCommand(newSandboxStatusCommand(pollingOpts, newClient, outputOpts), newSandboxStartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxRestartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxStopCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxDeleteCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}))
+	sandboxCmd.AddCommand(newSandboxStatusCommand(pollingOpts, newClient, outputOpts), newSandboxStartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxRestartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxStopCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxDeleteCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxMembersCommand(newClient, newScope, identityOpts, rootOpts, &trustOptions{}))
 	return sandboxCmd
+}
+
+func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, rootOpts *rootOptions, trustOpts *trustOptions) *cobra.Command {
+	membersCmd := &cobra.Command{Use: "members", Short: "Manage the SSH keys that may log in to a bunker besides yours"}
+	for _, op := range []struct {
+		use, short, change string
+		args               int
+	}{
+		{"list [id|name]", "List a bunker's member keys", "", 1},
+		{"add [id|name] [ssh-public-key]", "Let an SSH key log in to a bunker", "add", 2},
+		{"remove [id|name] [ssh-public-key]", "Stop an SSH key from logging in to a bunker", "remove", 2},
+	} {
+		command := &cobra.Command{Use: op.use, Short: op.short, Args: cobra.ExactArgs(op.args), RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := newClient(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			row, err := managedRow(client, "bunker", args[0])
+			if err != nil {
+				return err
+			}
+			target, err := resolveWorkload(commandStreams(cmd), rootOpts, trustOpts, *row, defaultSandboxRepo, rootOpts.pin())
+			if err != nil {
+				return err
+			}
+			s, err := connectSandbox(newScope, commandStreams(cmd), identityOpts, rootOpts, trustOpts, cmd.Context(), target)
+			if err != nil {
+				return err
+			}
+			defer s.close()
+			if err := s.enroll(cmd.Context()); err != nil {
+				return err
+			}
+			keys, err := s.Members(cmd.Context(), op.change, strings.Join(args[1:], ""))
+			if err != nil {
+				return humanControlplaneError(err)
+			}
+			for _, key := range keys {
+				fmt.Fprintln(cmd.OutOrStdout(), key)
+			}
+			if op.change == "add" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "They log in after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", row.ID, target.env[sandboxOwnerEnv])
+				if sandboxNetworkMatches(*row) {
+					fmt.Fprintln(cmd.ErrOrStderr(), "They reach it through its Perimeter, so also add their key there as a trusted device.")
+				}
+			}
+			return nil
+		}}
+		addTrustDangerousFlag(trustOpts, command)
+		membersCmd.AddCommand(command)
+	}
+	return membersCmd
 }
 
 func newSandboxStatusCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions) *cobra.Command {
@@ -230,10 +283,12 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 		return nil, err
 	}
 	row := target.containerView
+	member := strings.TrimSpace(identityOpts.bunkerOwner)
 	if _, err := sandboxBinding(scope, target); err != nil {
 		return nil, err
 	}
 	var monitor *monitorSession
+	var hop *owner.Workload
 	defer func() {
 		if err != nil && monitor != nil {
 			monitor.close()
@@ -252,7 +307,9 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 		if peer.OwnerKeyMode == "umk" && row.OwnerKeyMode == "tmk" {
 			return nil, fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", row.Name)
 		}
-		if monitor, err = connectMonitorOwner(streams, identityOpts, rootOpts, ctx, scope, cp, selected, true); err != nil {
+		if member != "" {
+			hop = ownerWorkload(selected)
+		} else if monitor, err = connectMonitorOwner(streams, identityOpts, rootOpts, ctx, scope, cp, selected, true); err != nil {
 			return nil, err
 		}
 	}
@@ -264,7 +321,12 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 	if monitor != nil {
 		m = monitor.Monitor
 	}
-	s, err := service.OpenSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), m, ownerVerifier{streams, rootOpts})
+	var s *owner.Sandbox
+	if member != "" {
+		s, err = service.MemberSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), hop, member, ownerVerifier{streams, rootOpts, target.config})
+	} else {
+		s, err = service.OpenSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), m, ownerVerifier{streams, rootOpts, target.config})
+	}
 	if err != nil {
 		return nil, humanControlplaneError(err)
 	}
@@ -278,7 +340,7 @@ func relinkSandboxes(streams commandIO, identityOpts *identityOptions, rootOpts 
 	}
 	var failures []error
 	for _, listed := range rows {
-		if listed.Repo != defaultSandboxRepo || listed.Debug || listed.Status != statusRunning || listed.ClerkUserID != scope.UserID || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
+		if !isSandboxRow(listed) || listed.Debug || listed.Status != statusRunning || listed.ClerkUserID != scope.UserID || !sandboxNetworkMatches(listed) || listed.NetworkPolicy.Egress[0].ContainerID != monitorID {
 			continue
 		}
 		if err := relinkSandbox(streams, identityOpts, rootOpts, trustOpts, ctx, scope, cp, m, monitorID, listed.ID); err != nil && !errors.As(err, new(noLocalKeys)) {
@@ -307,7 +369,7 @@ func relinkSandbox(streams commandIO, identityOpts *identityOptions, rootOpts *r
 	if err != nil {
 		return err
 	}
-	connection, err := service.RelinkSandbox(ctx, owner.Scope(scope), cp.transport(), m.Monitor, monitorID, id, ownerWorkload(target), ownerVerifier{streams, rootOpts})
+	connection, err := service.RelinkSandbox(ctx, owner.Scope(scope), cp.transport(), m.Monitor, monitorID, id, ownerWorkload(target), ownerVerifier{streams, rootOpts, target.config})
 	if err != nil || connection == nil {
 		return humanControlplaneError(err)
 	}

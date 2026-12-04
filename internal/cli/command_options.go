@@ -115,6 +115,8 @@ type httpPostOptions struct {
 
 type identityOptions struct {
 	attestSSHIdentity string
+	// bunkerOwner is the owner key a member was given for the bunker it logs in to.
+	bunkerOwner string
 }
 
 type modelListOptions struct {

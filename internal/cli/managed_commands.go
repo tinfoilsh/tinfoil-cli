@@ -33,6 +33,29 @@ func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClie
 	update.Long = "Review and apply a release update, switching traffic automatically. The shared update plan and downtime confirmation still apply, including with --no-wait."
 	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "metrics")
 	group.AddCommand(update, metrics, newManagedCreateCmd(pollingOpts, newScope, identityOpts, outputOpts, &waitOptions{}, group.Name()))
+	if group.Name() == "bunker" {
+		group.AddCommand(newSandboxKeyCmd(newScope, identityOpts))
+	}
+}
+
+func newSandboxKeyCmd(newScope scopeClientFactory, identityOpts *identityOptions) *cobra.Command {
+	return &cobra.Command{
+		Use: "key", Short: "Save a synced owner key for a bunker deployed from your own config", Args: cobra.NoArgs,
+		Long: `Needs "tinfoil login --sync". Put the printed entries in the env of the
+bunker release's config, then deploy it with "tinfoil container create --config".`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			scope, client, err := newScope(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			_, owner, err := prepareResourceKeys(commandStreams(cmd), identityOpts, cmd.Context(), client, scope, "bunker", false, "")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "- %s: %q\n- %s: %q\n", sandboxOwnerEnv, owner, sandboxInstanceEnv, uuid.NewString())
+			return nil
+		},
+	}
 }
 
 func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, kind, name string) *cobra.Command {
@@ -71,7 +94,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 }
 
 func checkManagedKind(kind string, row containerView) error {
-	if kind != "" && (row.Repo != managedRepo(kind) || row.Debug) {
+	if kind != "" && (row.Repo != managedRepo(kind) && (kind != "bunker" || !isSandboxRow(row)) || row.Debug) {
 		return fmt.Errorf("%s is not a production %s", row.Name, kind)
 	}
 	return nil
@@ -101,7 +124,7 @@ func resolveOwnMonitor(scope accountScope, client *cpClient, identifier string) 
 		return nil, nil, err
 	}
 	sandboxes := slices.DeleteFunc(rows, func(row containerView) bool {
-		return row.Repo != defaultSandboxRepo || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
+		return !isSandboxRow(row) || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
 	})
 	return monitor, sandboxes, nil
 }
@@ -238,7 +261,7 @@ with those, storage keys are created on first open and kept only on that machine
 					body["network_policy"] = sandboxNetworkPolicy(selected.ID)
 					fmt.Fprintf(cmd.ErrOrStderr(), "Perimeter: %s (%s). Service access requires it to be running and unlocked.\n", selected.Name, statusLabel(selected.Status))
 				}
-				variables["SANDBOX_INSTANCE_ID"] = uuid.NewString()
+				variables[sandboxInstanceEnv] = uuid.NewString()
 				if workspace != "" {
 					volume, err := lookupSandboxWorkspace(client, workspace)
 					if err != nil {
@@ -318,7 +341,7 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 	if !userKeys {
 		service, err := ownerService(streams, identityOpts, client)
 		if err != nil {
-			return "", "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+			return "", "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, kind)
 		}
 		public, err := service.PrepareResourceKeys(ctx, client.transport(), owner.Scope(scope), map[string]string{"perimeter": "monitor", "bunker": "sandbox"}[kind])
 		if err != nil {

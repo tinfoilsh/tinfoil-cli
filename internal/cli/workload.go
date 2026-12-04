@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/selfupdate"
 	tinfoilconfig "github.com/tinfoilsh/tinfoil-config"
 	"github.com/tinfoilsh/tinfoil-config/yamlconfig"
@@ -37,6 +38,8 @@ type workloadTarget struct {
 	containerView
 	source verify.Pin
 	env    map[string]string
+	// config pins a bunker deployed from a config file, which has no registry name.
+	config *connection.Config
 }
 
 // The controlplane supplies the config; tinfoil-go verifies its endorsement and
@@ -45,7 +48,8 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 	if rootOpts.localConfigFile != "" {
 		return nil, errors.New("managed workloads use their published configuration; pin it with --project instead of --config")
 	}
-	if row.Repo != repository || row.Debug || row.Config == "" {
+	custom := repository == defaultSandboxRepo && row.Repo != repository && isSandboxRow(row)
+	if row.Repo != repository && !custom || row.Debug || row.Config == "" {
 		return nil, errors.New("unexpected workload configuration")
 	}
 	env, err := measuredEnvironment(row.Config)
@@ -53,14 +57,15 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 		return nil, err
 	}
 	digest := storageHash([]byte(row.Config))
-	if !strings.HasSuffix(row.ConfigName, "/"+digest) {
+	local := custom && row.ConfigName == ""
+	if !local && !strings.HasSuffix(row.ConfigName, "/"+digest) {
 		return nil, errors.New("workload config reference does not match its digest")
 	}
 	target, err := parseConnectionDescriptor(connectionDescriptor{URL: "https://" + row.Domain, ConfigName: row.ConfigName, ConfigDigest: digest})
 	if err != nil {
 		return nil, err
 	}
-	if !trustOpts.trustDangerous {
+	if !trustOpts.trustDangerous && !custom {
 		check := rootOpts.connections.verifyRelease
 		if check == nil {
 			check = verifyRelease
@@ -69,10 +74,32 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 			return nil, fmt.Errorf("verifying %s as release %s of %s: %w; --dangerous skips this check", row.Name, row.CurrentTag, repository, err)
 		}
 	}
-	if err := trustConnectionSource(streams, trustOpts, target.source, assertion); err != nil {
+	if custom {
+		// Tinfoil did not render its config, so the owner approves that exact config instead of a source.
+		if assertion != (verify.Pin{}) {
+			return nil, errors.New("bunkers deployed from your own config take no --repo or --project")
+		}
+		if err := approveConfig(streams, trustOpts, row.Name, digest); err != nil {
+			return nil, err
+		}
+	} else if err := trustConnectionSource(streams, trustOpts, target.source, assertion); err != nil {
 		return nil, err
 	}
-	return &workloadTarget{containerView: row, source: target.source, env: env}, nil
+	workload := &workloadTarget{containerView: row, source: target.source, env: env}
+	if custom {
+		// Controlplane records custody only for bunkers it renders; others use synced keys.
+		workload.OwnerKeyMode = "tmk"
+	}
+	if local {
+		workload.config, err = connection.NewConfig([]byte(row.Config))
+	}
+	return workload, err
+}
+
+// A bunker deployed from its own config has no repo, so its measured owner key marks it.
+func isSandboxRow(row containerView) bool {
+	env, err := measuredEnvironment(row.Config)
+	return row.Repo == defaultSandboxRepo || err == nil && env[sandboxOwnerEnv] != ""
 }
 
 func verifyRelease(row containerView) error {
