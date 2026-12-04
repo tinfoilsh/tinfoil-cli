@@ -39,10 +39,9 @@ const (
 )
 
 const (
-	attestationsURLFormat  = "https://github-proxy.tinfoil.sh/repos/%s/attestations"
-	releaseAssetURLFormat  = "https://github.com/%s/releases/download/%s/%s"
-	latestReleaseURLFormat = "https://github-proxy.tinfoil.sh/repos/%s/releases/latest"
-	workflowSANFormat      = `^https://github\.com/%s/\.github/workflows/%s@%s$`
+	attestationsURLFormat = "https://github-proxy.tinfoil.sh/repos/%s/attestations"
+	releaseAssetURLFormat = "https://github.com/%s/releases/download/%s/%s"
+	workflowSANFormat     = `^https://github\.com/%s/\.github/workflows/%s@%s$`
 )
 
 //go:embed trusted_root_sigstore.json
@@ -81,11 +80,6 @@ func ReleaseAsset(ctx context.Context, repo, tag, name, workflow string, limit i
 		return nil, err
 	}
 	return data, nil
-}
-
-func LatestReleaseTag(ctx context.Context, repo string) (string, error) {
-	release, err := fetchUpdateRelease(ctx, updateHTTPClient(updateTimeout), fmt.Sprintf(latestReleaseURLFormat, repo), "")
-	return release.TagName, err
 }
 
 // VerifyProvenance requires a Sigstore attestation of digest from repo's workflow, run at a ref matching the pattern ref.
