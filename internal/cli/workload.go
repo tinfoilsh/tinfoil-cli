@@ -94,12 +94,15 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 			}
 		}
 	}
-	source := target.source
 	if local {
-		// The config was checked against the release, so the gate decides on its repository.
-		source = verify.Pin{Repo: defaultSandboxRepo}
-	}
-	if err := trustConnectionSource(streams, trustOpts, source, assertion); err != nil {
+		// Such a bunker has no source to gate on; its image approval above is the trust decision.
+		if assertion != (verify.Pin{}) {
+			return nil, errors.New("bunkers deployed from a config file take no --repo or --project")
+		}
+		if trustOpts.trustDangerous {
+			fmt.Fprintf(streams.err, "%s accepting controlplane-chosen config for %s without checking its release or image\n", errText("DANGEROUS:"), row.Name)
+		}
+	} else if err := trustConnectionSource(streams, trustOpts, target.source, assertion); err != nil {
 		return nil, err
 	}
 	workload := &workloadTarget{containerView: row, source: target.source, env: env}
