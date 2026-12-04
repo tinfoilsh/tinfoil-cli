@@ -119,7 +119,7 @@ func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
 		return verifyEvidence(doc, nonce, pin)
 	}
-	verification := connection.Verification{Config: v.config}
+	verification := connection.Verification{Config: v.config, PublicRegistry: v.rootOpts.publicRegistry}
 	if v.config == nil {
 		var err error
 		if verification, err = verificationInput(v.rootOpts, pin, ""); err != nil {
