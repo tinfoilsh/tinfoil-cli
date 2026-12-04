@@ -283,6 +283,7 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 		return nil, err
 	}
 	row := target.containerView
+	member := strings.TrimSpace(identityOpts.bunkerOwner)
 	if _, err := sandboxBinding(scope, target); err != nil {
 		return nil, err
 	}
@@ -306,7 +307,7 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 		if peer.OwnerKeyMode == "umk" && row.OwnerKeyMode == "tmk" {
 			return nil, fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", row.Name)
 		}
-		if identityOpts.bunkerOwner != "" {
+		if member != "" {
 			hop = ownerWorkload(selected)
 		} else if monitor, err = connectMonitorOwner(streams, identityOpts, rootOpts, ctx, scope, cp, selected, true); err != nil {
 			return nil, err
@@ -321,8 +322,8 @@ func connectSandbox(newScope scopeClientFactory, streams commandIO, identityOpts
 		m = monitor.Monitor
 	}
 	var s *owner.Sandbox
-	if identityOpts.bunkerOwner != "" {
-		s, err = service.MemberSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), hop, strings.TrimSpace(identityOpts.bunkerOwner), ownerVerifier{streams, rootOpts, target.config})
+	if member != "" {
+		s, err = service.MemberSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), hop, member, ownerVerifier{streams, rootOpts, target.config})
 	} else {
 		s, err = service.OpenSandbox(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(target), m, ownerVerifier{streams, rootOpts, target.config})
 	}

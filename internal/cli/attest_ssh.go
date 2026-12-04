@@ -83,6 +83,9 @@ A reboot rotates the key, so rerun this after one.`,
 					return nil
 				}
 			}
+			if identityOpts.bunkerOwner != "" {
+				return errors.New("--owner-key applies only to bunkers")
+			}
 			profile := sshProfile{name: attestSSHOpts.attestSSHName, hostName: nativeSSHHost(target, attestSSHOpts.attestSSHHost), port: sshTargetPort(target, attestSSHOpts.attestSSHPort), user: attestSSHOpts.attestSSHUser, identityFile: identityOpts.attestSSHIdentity}
 			if profile.name == "" {
 				profile.name = target.name
