@@ -61,7 +61,7 @@ func (s *Service) newMKSession(cp *controlplane.Client, scope Scope) (*mkSession
 func (s *Service) PrepareResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, kind string) (string, error) {
 	mk, err := s.newMKSession(cp, scope)
 	if err != nil {
-		return "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+		return "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, map[string]string{"monitor": "perimeter", "sandbox": "bunker"}[kind])
 	}
 	key := newResourceKey(kind)
 	defer clear(key.OwnerSeed)

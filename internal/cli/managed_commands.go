@@ -341,7 +341,7 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 	if !userKeys {
 		service, err := ownerService(streams, identityOpts, client)
 		if err != nil {
-			return "", "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+			return "", "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, kind)
 		}
 		public, err := service.PrepareResourceKeys(ctx, client.transport(), owner.Scope(scope), map[string]string{"perimeter": "monitor", "bunker": "sandbox"}[kind])
 		if err != nil {
