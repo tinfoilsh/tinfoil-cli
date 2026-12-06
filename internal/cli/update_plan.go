@@ -164,7 +164,7 @@ func (review updateReview) render(streams commandIO, outputOpts *outputOptions) 
 		return json.NewEncoder(streams.err).Encode(review.plans[0])
 	}
 	if response := review.project; response != nil {
-		fmt.Fprintf(streams.err, "Project plan (read-only): %d eligible, %d skipped, %d failed\n", response.EligibleCount, response.SkippedCount, response.FailedCount)
+		fmt.Fprintf(streams.err, "Project plan: %d eligible, %d skipped, %d failed\n", response.EligibleCount, response.SkippedCount, response.FailedCount)
 		fmt.Fprintf(streams.err, "GitHub latest release: %s\n", displayNames([]string{response.LatestReleaseTag}))
 		for _, result := range response.Results {
 			if result.Plan != nil {
@@ -242,7 +242,7 @@ func sortedPlanNames(names []string) []string {
 }
 
 func renderUpdatePlan(out io.Writer, plan updatePlan) {
-	fmt.Fprintf(out, "Update plan (read-only): %s (%s)\n", plan.Name, plan.InstanceID)
+	fmt.Fprintf(out, "Update plan: %s (%s)\n", plan.Name, plan.InstanceID)
 	fmt.Fprintf(out, "  Tag: %s -> %s\n  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.Tag, plan.Target.Tag, plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
 	fmt.Fprintf(out, "  Strategy: %s; downtime: %t\n  Hold: %t (source: %s; available: %t)\n  Volume data: %s\n", plan.UpdateStrategy, plan.DowntimeRequired, plan.Hold, plan.HoldSource, plan.HoldAvailable, plan.VolumeData)
 	if plan.TargetHostName != "" {
@@ -313,18 +313,19 @@ func confirmUpdatePlans(streams commandIO, plans []updatePlan, yes bool, action 
 			downtime = append(downtime, plan.Name)
 		}
 	}
-	if len(downtime) == 0 && !changed {
-		return nil
-	}
 	if changed {
 		fmt.Fprintln(streams.err, "The reviewed update changed; fresh confirmation is required.")
 	}
 	if len(downtime) > 0 {
 		fmt.Fprintf(streams.err, "This update will cause downtime for: %s. Each instance is unreachable until its replacement is Running.\n", strings.Join(downtime, ", "))
 	}
-	if yes {
-		fmt.Fprintln(streams.err, "Accepting the displayed update plan automatically (--yes).")
-		return nil
+	if !yes {
+		return confirmYes(streams, false, action)
 	}
-	return confirmYes(streams, false, action)
+	// An update without downtime that is approved as reviewed adds nothing to
+	// the plan, so scripted output stays the plan alone.
+	if changed || len(downtime) > 0 {
+		fmt.Fprintln(streams.err, "Accepting the displayed update plan automatically (--yes).")
+	}
+	return nil
 }

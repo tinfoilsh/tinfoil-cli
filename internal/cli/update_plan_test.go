@@ -57,7 +57,7 @@ func TestHumanUpdatePlanShowsChangesWithoutValues(t *testing.T) {
 	plan.Current.MemoryMB = nil
 	var out bytes.Buffer
 	renderUpdatePlan(&out, plan)
-	for _, want := range []string{"read-only", "v1 -> v2", "CPU: 2 -> 4", "RAM (MB): not available -> 8192", "GPU: 0 -> 0", "source: project", "Volume data: retained", "current settings and current secret values", "not a historical snapshot", "changed [MODE]", "Refresh current secret values: TOKEN", "repository-wide latest release", "--mark-latest=false", "Estimated cost: not available"} {
+	for _, want := range []string{"v1 -> v2", "CPU: 2 -> 4", "RAM (MB): not available -> 8192", "GPU: 0 -> 0", "source: project", "Volume data: retained", "current settings and current secret values", "not a historical snapshot", "changed [MODE]", "Refresh current secret values: TOKEN", "repository-wide latest release", "--mark-latest=false", "Estimated cost: not available"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q: %s", want, out.String())
 		}
@@ -185,6 +185,7 @@ func TestProjectPlanReportsSkippedAndFailedInstances(t *testing.T) {
 			}))
 			defer server.Close()
 			configureProjectCommandTest(commandState, t, server.URL)
+			commandState.projectUpdateOpts.projectUpdateYes = true
 			commandState.projectUpdateOpts.projectUpdateTag = "v2"
 			commandState.outputOpts.outputFormat = "table"
 			out, err := captureTestStderr(func() error {
