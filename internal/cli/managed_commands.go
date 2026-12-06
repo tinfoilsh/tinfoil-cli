@@ -78,7 +78,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, wait, cmd, args)
 		}
 		cmd.Flags().StringVar(&opts.updateTag, "tag", "", "Release tag to update to")
-		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan, including any downtime")
+		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan without prompting")
 	case "metrics":
 		opts := &containerMetricsOptions{}
 		cmd.Short = "Show " + kind + " resource metrics"

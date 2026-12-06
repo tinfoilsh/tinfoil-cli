@@ -84,6 +84,7 @@ func TestHoldFlagsSendOmittedTrueAndFalse(t *testing.T) {
 				defer server.Close()
 				configureContainerPromotionTest(commandState, t, server.URL)
 				configureProjectCommandTest(commandState, t, server.URL)
+				commandState.containerUpdateOpts.updateYes, commandState.projectUpdateOpts.projectUpdateYes = true, true
 				commandState.projectUpdateOpts.projectUpdateTag = "v2"
 				flagName, wireName := "hold", "hold"
 				identifier := testContainerID
@@ -141,7 +142,7 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 			wantPosts           int
 			wantErr             string
 		}{
-			{name: "target 8GPU requires explicit confirmation", status: 409, wantPosts: 1, wantErr: "requires interactive confirmation"},
+			{name: "blue/green plan requires explicit confirmation", status: 409, wantPosts: 0, wantErr: "requires interactive confirmation"},
 			{name: "target 8GPU with yes", yes: true, status: 409, wantPosts: 2},
 			{name: "mixed current replace and target 8GPU", yes: true, currentReplace: true, status: 409, wantPosts: 2},
 			{name: "yes cannot loop", yes: true, status: 409, repeat: true, wantPosts: 2, wantErr: "target requires replacement"},
@@ -224,8 +225,10 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 				if posts != tt.wantPosts {
 					t.Fatalf("posts = %d, want %d", posts, tt.wantPosts)
 				}
-				if _, ok := bodies[0]["confirm_downtime"]; ok {
-					t.Fatal("target preflight must be unconfirmed")
+				if posts > 0 {
+					if _, ok := bodies[0]["confirm_downtime"]; ok {
+						t.Fatal("target preflight must be unconfirmed")
+					}
 				}
 				if posts == 2 && bodies[1]["confirm_downtime"] != true {
 					t.Fatal("retry must confirm downtime")
@@ -235,7 +238,7 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 						t.Fatalf("lost target tag: %v", body)
 					}
 				}
-				if tt.status == 409 && tt.response == "" {
+				if tt.status == 409 && tt.response == "" && posts > 0 {
 					wants := []string{"app", "downtime", "unreachable"}
 					for _, want := range wants {
 						if !strings.Contains(string(out), want) {
@@ -311,6 +314,7 @@ func TestChangedTagCanAllowHeldBlueGreenUpdate(t *testing.T) {
 			defer server.Close()
 			configureContainerPromotionTest(commandState, t, server.URL)
 			configureProjectCommandTest(commandState, t, server.URL)
+			commandState.containerUpdateOpts.updateYes, commandState.projectUpdateOpts.projectUpdateYes = true, true
 			commandState.containerUpdateOpts.updateTag, commandState.projectUpdateOpts.projectUpdateTag = "v2-no-mounts", "v2-no-mounts"
 			commandState.containerUpdateOpts.updateHold, commandState.projectUpdateOpts.projectUpdateHold = "true", "true"
 			commandState.containerUpdateCmd.Flags().Lookup("tag").Changed = true
