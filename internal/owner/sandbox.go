@@ -1,6 +1,8 @@
 package owner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -9,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -58,11 +61,14 @@ func ValidateSandboxNetwork(row controlplane.Container, env map[string]string) e
 
 const (
 	sandboxOwnerProtocol = "sandbox-owner-v1"
-	sandboxOwnerRequest  = "sudo -n -- curl -sS --fail-with-body --unix-socket /run/workspace/owner.sock http://sandbox"
-	sandboxStatusCommand = sandboxOwnerRequest + "/status"
-	sandboxEnrollCommand = sandboxOwnerRequest + "/enroll --data-binary @-"
-	sandboxMemberCommand = sandboxOwnerRequest + "/members"
-	sandboxAttestPath    = "/api/containers/%s/owner/attestation"
+	sandboxOwnerSocket   = "/run/workspace/owner.sock"
+	// Released bunkers refuse the owner socket's forwarding and take owner calls through sudo and curl.
+	sandboxOwnerRequest = "sudo -n -- curl -sS --fail-with-body --unix-socket " + sandboxOwnerSocket + " http://sandbox"
+	sandboxStatusPath   = "/status"
+	sandboxEnrollPath   = "/enroll"
+	sandboxMembersPath  = "/members"
+	sandboxUnlockPath   = "/unlock"
+	sandboxAttestPath   = "/api/containers/%s/owner/attestation"
 
 	// Monitor routes to a sandbox boot by a name derived from its SSH host key.
 	sandboxRouteSuffix = ".sandbox.invalid"
@@ -352,18 +358,18 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 
 // Members adds or removes one SSH key, unless change is empty, and lists the keys that may log in besides the owner's.
 func (s *Sandbox) Members(ctx context.Context, change, key string) ([]string, error) {
-	command, input := sandboxMemberCommand, any(nil)
+	path, input := sandboxMembersPath, any(nil)
 	if change != "" {
-		command, input = sandboxMemberCommand+"/"+change+" --data-binary @-", map[string]string{"key": key}
+		path, input = sandboxMembersPath+"/"+change, map[string]string{"key": key}
 	}
 	var keys []string
-	err := s.owner.call(ctx, command, input, &keys)
+	err := s.owner.call(ctx, path, input, &keys)
 	return keys, err
 }
 
 func (s *Sandbox) status(ctx context.Context) (sandboxStatus, error) {
 	var status sandboxStatus
-	if err := s.owner.call(ctx, sandboxStatusCommand, nil, &status); err != nil {
+	if err := s.owner.call(ctx, sandboxStatusPath, nil, &status); err != nil {
 		return status, err
 	}
 	if status.Protocol != sandboxOwnerProtocol || status.InstanceID != s.owner.instance {
@@ -383,7 +389,7 @@ func (s *Sandbox) enrollSandbox(ctx context.Context, volume, host string) error 
 		AllowInitialize     bool   `json:"allow_initialize"`
 	}{s.keys.monitorIdentitySeed, host, s.keys.storageKey, true}
 	var status sandboxStatus
-	if err := s.owner.call(ctx, sandboxEnrollCommand, input, &status); err != nil {
+	if err := s.owner.call(ctx, sandboxEnrollPath, input, &status); err != nil {
 		return fmt.Errorf("%w; rerun `tinfoil bunker start %s` to reconcile", err, s.box.Name)
 	}
 	if status.Volume != "unlocked" {
@@ -497,22 +503,71 @@ func (s *Sandbox) dial(ctx context.Context) (*ssh.Client, error) {
 	return Connect(conn, s.box.Domain, s.profile.HostKey, s.keys.signer, SandboxLoginUser)
 }
 
-func (o *sandboxOwner) call(ctx context.Context, command string, input, out any) error {
+func (o *sandboxOwner) call(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithDeadline(ctx, o.expires)
 	defer cancel()
+	err := o.forward(ctx, path, input, out)
+	if !errors.As(err, new(*ssh.OpenChannelError)) {
+		return err
+	}
+	command := sandboxOwnerRequest + path
 	var body []byte
 	if input != nil {
-		var err error
 		if body, err = json.Marshal(input); err != nil {
 			return err
 		}
 		defer clear(body)
+		command += " --data-binary @-"
 	}
 	reply, err := SendCommand(ctx, o.dial, command, body)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal([]byte(reply), out)
+}
+
+// forward makes one owner call through SSH's forwarding of the owner socket: GET without input, POST with it.
+func (o *sandboxOwner) forward(ctx context.Context, path string, input, out any) error {
+	method, body := http.MethodGet, []byte(nil)
+	if input != nil {
+		var err error
+		if body, err = json.Marshal(input); err != nil {
+			return err
+		}
+		defer clear(body)
+		method = http.MethodPost
+	}
+	client, err := o.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	conn, err := client.Dial("unix", sandboxOwnerSocket)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequest(method, "http://sandbox"+path, bytes.NewReader(body))
+	if err == nil {
+		err = request.Write(conn)
+	}
+	var response *http.Response
+	if err == nil {
+		response, err = http.ReadResponse(bufio.NewReader(conn), request)
+	}
+	if err != nil {
+		return fmt.Errorf("owner call has an unknown outcome: %w", err)
+	}
+	defer response.Body.Close()
+	reply, err := io.ReadAll(io.LimitReader(response.Body, maxCommandOutputBytes))
+	if err == nil && response.StatusCode != http.StatusOK {
+		err = fmt.Errorf("owner call returned HTTP %d: %s", response.StatusCode, bytes.TrimSpace(reply))
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(reply, out)
 }
 
 func routeName(key ssh.PublicKey) string {
@@ -523,7 +578,23 @@ func routeName(key ssh.PublicKey) string {
 func (s *Sandbox) unlockDirect(ctx context.Context) error {
 	ctx, cancel := context.WithDeadline(ctx, s.expires)
 	defer cancel()
-	volume, err := SendCommand(ctx, s.dial, "/usr/local/bin/workspace-unlock --status", nil)
+	var status sandboxStatus
+	err := s.owner.forward(ctx, sandboxStatusPath, nil, &status)
+	volume, unlock := status.Volume, func() error {
+		input := struct {
+			DiskKey         b64u `json:"disk_key"`
+			AllowInitialize bool `json:"allow_initialize"`
+		}{s.keys.storageKey, true}
+		return s.owner.forward(ctx, sandboxUnlockPath, input, &status)
+	}
+	if errors.As(err, new(*ssh.OpenChannelError)) {
+		// Released bunkers refuse the owner socket's forwarding and unlock through workspace-unlock.
+		volume, err = SendCommand(ctx, s.dial, "/usr/local/bin/workspace-unlock --status", nil)
+		unlock = func() error {
+			_, err := SendCommand(ctx, s.dial, "/usr/local/bin/workspace-unlock --initialize", s.keys.storageKey)
+			return err
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("workspace status: %w", err)
 	}
@@ -540,7 +611,7 @@ func (s *Sandbox) unlockDirect(ctx context.Context) error {
 		}
 	}
 	s.service.notify(SandboxUnlocking, s.box.Name)
-	if _, err := SendCommand(ctx, s.dial, "/usr/local/bin/workspace-unlock --initialize", s.keys.storageKey); err != nil {
+	if err := unlock(); err != nil {
 		return fmt.Errorf("unlock workspace: %w; retry with `tinfoil bunker start %s`", err, s.box.Name)
 	}
 	return nil
