@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -218,11 +219,13 @@ cross-check it against your own build or deploy records if unsure.
 	}
 }
 
+var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
+
 // approveImage requires a bunker image Tinfoil did not build to be in the trust
 // file, recording it once the owner pastes the digest the prompt never shows.
 func approveImage(streams commandIO, image string) error {
 	name, digest, ok := strings.Cut(image, "@sha256:")
-	if !ok {
+	if !ok || !pinnedImage.MatchString(image) {
 		return fmt.Errorf("unexpected bunker image %q", image)
 	}
 	policy, err := loadConnectionPolicy()

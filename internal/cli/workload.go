@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -38,8 +37,6 @@ const (
 var customResources = []string{"cpus", "memory", "gpus"}
 
 var customGPUContainer = map[string]any{"runtime": "nvidia", "gpus": "all"}
-
-var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 
 // Keep the checked configuration and its measured bindings together through
 // attestation and credential delivery. Never rebuild the source after approval.
@@ -79,14 +76,8 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 		if check == nil {
 			check = verifyRelease
 		}
-		unbuilt, err := check(repository, row)
-		if err != nil {
+		if err := check(streams, row, custom); err != nil {
 			return nil, fmt.Errorf("verifying %s as release %s of %s: %w; --dangerous skips this check", row.Name, row.CurrentTag, repository, err)
-		}
-		if unbuilt != "" {
-			if err := approveImage(streams, unbuilt); err != nil {
-				return nil, err
-			}
 		}
 	}
 	source := target.source
@@ -110,42 +101,45 @@ func isSandboxRow(row containerView) bool {
 	return row.Repo == defaultSandboxRepo || err == nil && env[sandboxOwnerEnv] != ""
 }
 
-// verifyRelease returns the image an owner must approve, if the bunker runs one Tinfoil did not build.
-func verifyRelease(repo string, row containerView) (string, error) {
+// verifyRelease checks that row runs its release's config and images. A bunker
+// deployed from its own config is checked against the latest sandbox release
+// instead, and its owner approves its image if Tinfoil did not build it.
+func verifyRelease(streams commandIO, row containerView, custom bool) error {
 	ctx := context.Background()
-	tag, custom := row.CurrentTag, row.Repo != repo
+	repo, tag := row.Repo, row.CurrentTag
 	if custom {
-		latest, err := selfupdate.LatestReleaseTag(ctx, repo)
+		latest, err := selfupdate.LatestReleaseTag(ctx, defaultSandboxRepo)
 		if err != nil {
-			return "", err
+			return err
 		}
-		tag = latest
+		repo, tag = defaultSandboxRepo, latest
 	}
 	template, err := selfupdate.ReleaseAsset(ctx, repo, tag, releaseTemplateName, releaseTemplateWorkflow, configendorsement.MaxConfigSize)
 	if err != nil {
-		return "", err
+		return err
 	}
 	var release struct{ Containers []struct{ Image string } }
 	if err := errors.Join(renderedRelease(template, row, custom), yaml.Unmarshal([]byte(row.Config), &release)); err != nil {
-		return "", err
+		return err
 	}
-	var unbuilt string
 	// A tag can be cut from any commit, so the image must also be built from main.
 	for _, container := range release.Containers {
 		hexDigest, built := strings.CutPrefix(container.Image, releaseImageRegistry+repo+"@sha256:")
-		if !built && custom && pinnedImage.MatchString(container.Image) {
-			unbuilt = container.Image
+		if !built && custom {
+			if err := approveImage(streams, container.Image); err != nil {
+				return err
+			}
 			continue
 		}
 		digest, err := hex.DecodeString(hexDigest)
 		if err != nil || len(digest) != sha256.Size {
-			return "", fmt.Errorf("unexpected image %s", container.Image)
+			return fmt.Errorf("unexpected image %s", container.Image)
 		}
 		if err := selfupdate.VerifyProvenance(ctx, repo, releaseImageWorkflow, releaseImageRef, [sha256.Size]byte(digest)); err != nil {
-			return "", fmt.Errorf("image %s: %w", container.Image, err)
+			return fmt.Errorf("image %s: %w", container.Image, err)
 		}
 	}
-	return unbuilt, nil
+	return nil
 }
 
 // renderedRelease reports an error unless row's config is the release template
@@ -184,30 +178,7 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 		return err
 	}
 	if custom {
-		// Attestation checks the CVM build, so the CPU or GPU build of the template's version may run.
-		build, _ := got["cvm-version"].(string)
-		release, _ := want["cvm-version"].(string)
-		built, _, _ := strings.Cut(build, "@")
-		pinned, _, _ := strings.Cut(release, "@")
-		if version := semver.Canonical("v" + built); version != "" && version == semver.Canonical("v"+pinned) {
-			want["cvm-version"] = build
-		}
-		for _, name := range customResources {
-			if size, ok := got[name].(float64); ok && size >= 1 {
-				want[name] = size
-			}
-		}
-		wanted, _ := want["containers"].([]any)
-		running, _ := got["containers"].([]any)
-		if len(wanted) == 1 && len(running) == 1 {
-			container, _ := wanted[0].(map[string]any)
-			deployed, _ := running[0].(map[string]any)
-			// verifyRelease checks the image itself.
-			container["image"] = deployed["image"]
-			if want["gpus"] != nil {
-				overlayJSON(container, customGPUContainer)
-			}
-		}
+		takeOwnChoices(want, got)
 	}
 	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" {
 		overlayJSON(want, direct)
@@ -223,6 +194,34 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 		return errors.New("its config differs from the release template")
 	}
 	return nil
+}
+
+// takeOwnChoices sets in want what a bunker deployed from its own config picks
+// for itself in got: its sizes, the CPU or GPU build of want's CVM version, and
+// its image. Attestation checks the CVM build and verifyRelease the image.
+func takeOwnChoices(want, got map[string]any) {
+	build, _ := got["cvm-version"].(string)
+	release, _ := want["cvm-version"].(string)
+	built, _, _ := strings.Cut(build, "@")
+	pinned, _, _ := strings.Cut(release, "@")
+	if version := semver.Canonical("v" + built); version != "" && version == semver.Canonical("v"+pinned) {
+		want["cvm-version"] = build
+	}
+	for _, name := range customResources {
+		if size, ok := got[name].(float64); ok && size >= 1 {
+			want[name] = size
+		}
+	}
+	wanted, _ := want["containers"].([]any)
+	running, _ := got["containers"].([]any)
+	if len(wanted) == 1 && len(running) == 1 {
+		container, _ := wanted[0].(map[string]any)
+		deployed, _ := running[0].(map[string]any)
+		container["image"] = deployed["image"]
+		if want["gpus"] != nil {
+			overlayJSON(container, customGPUContainer)
+		}
+	}
 }
 
 // readJSONConfig decodes a JSON config, which must be in its one byte form so
