@@ -141,6 +141,7 @@ func newRootCommandWithDependencies(dependencies commandDependencies) *cobra.Com
 	monitor.AddCommand(newManagedStatusCmd(pollingOpts, accounts.authedClient, monitorOutput, "perimeter"))
 	addManagedCommands(pollingOpts, accounts.authedClient, accounts.currentScope, monitorIdentity, monitorOutput, monitor)
 	addManagedCommands(pollingOpts, accounts.authedClient, accounts.currentScope, sandboxIdentity, sandboxOutput, sandbox)
+	sandbox.AddCommand(newSandboxKeyCommand(settings, dependencies.browser()))
 	cmd.AddCommand(monitor, sandbox)
 	create, _, _ := cmd.Find([]string{"container", "create"})
 	create.MarkFlagsMutuallyExclusive("config", "repo", "project")

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tinfoilsh/tinfoil-cli/internal/auth"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"github.com/tinfoilsh/tinfoil-go/verify"
@@ -21,6 +22,7 @@ const (
 	sandboxLoginUser   = owner.SandboxLoginUser
 	sandboxOwnerEnv    = owner.SandboxOwnerEnv
 	sandboxInstanceEnv = "SANDBOX_INSTANCE_ID"
+	sandboxKeyPage     = "/bunker-key"
 	tmkOwnerKeyName    = owner.TMKOwnerKeyName
 	monitorSSHUser     = owner.MonitorSSHUser
 	monitorJumpSuffix  = owner.MonitorJumpSuffix
@@ -51,6 +53,26 @@ func newSandboxCommand(pollingOpts *pollingOptions, newClient authenticatedClien
 	}
 	sandboxCmd.AddCommand(newSandboxStatusCommand(pollingOpts, newClient, outputOpts), newSandboxStartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxRestartCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxStopCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxDeleteCommand(pollingOpts, newClient, newScope, identityOpts, outputOpts, rootOpts, &sandboxActionOptions{}, &trustOptions{}), newSandboxMembersCommand(newClient, newScope, identityOpts, rootOpts, &trustOptions{}))
 	return sandboxCmd
+}
+
+func newSandboxKeyCommand(settings auth.BuildSettings, openBrowser func(string) error) *cobra.Command {
+	return &cobra.Command{
+		Use: "key", Short: "Create an owner key for a bunker deployed from your own config", Args: cobra.NoArgs,
+		Long: `Opens the web terminal, which saves a new owner key with your synced keys and
+shows the env entries to put in the bunker release's config.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			terminal, err := settings.TerminalURL()
+			if err != nil {
+				return err
+			}
+			url := terminal + sandboxKeyPage
+			fmt.Fprintf(cmd.ErrOrStderr(), "Opening the bunker key page. If no browser opens, visit:\n\n  %s\n", valueText(url))
+			if err := openBrowser(url); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Could not open your browser: %v\n", err)
+			}
+			return nil
+		},
+	}
 }
 
 func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, rootOpts *rootOptions, trustOpts *trustOptions) *cobra.Command {
