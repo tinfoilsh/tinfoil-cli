@@ -358,7 +358,7 @@ func relinkSandbox(streams commandIO, identityOpts *identityOptions, rootOpts *r
 	if row.ID != id || row.ClerkUserID != scope.UserID || row.Status != statusRunning || !sandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
 		return errors.New("its inventory changed while re-linking")
 	}
-	if err := m.ValidateSandboxCustody(*row); err != nil {
+	if err := m.ValidateSandboxCustody(row.Name, row.OwnerKeyMode); err != nil {
 		return err
 	}
 	target, err := resolveWorkload(streams, rootOpts, trustOpts, *row, defaultSandboxRepo, verify.Pin{})

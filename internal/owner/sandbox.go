@@ -131,6 +131,11 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 			keys.close()
 		}
 	}()
+	if !noMonitor {
+		if err := monitor.ValidateSandboxCustody(row.Name, keys.mode); err != nil {
+			return nil, err
+		}
+	}
 	identity := keys.identity
 	if keys.mode == "tmk" {
 		if identity, err = service.exportTMKIdentity(dir, keys.ownerSeed); err != nil {
@@ -232,7 +237,7 @@ func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *cont
 	if row.ID != id || row.ClerkUserID != scope.UserID || row.Status != "running" || !SandboxNetworkMatches(*row) || row.NetworkPolicy.Egress[0].ContainerID != monitorID {
 		return nil, errors.New("its inventory changed while re-linking")
 	}
-	if err := m.ValidateSandboxCustody(*row); err != nil {
+	if err := m.ValidateSandboxCustody(row.Name, row.OwnerKeyMode); err != nil {
 		return nil, err
 	}
 	binding, err := SandboxBinding(scope, target)

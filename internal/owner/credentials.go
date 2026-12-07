@@ -222,9 +222,13 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 	if _, err := measuredOwner(owner); err != nil {
 		return nil, err
 	}
-	keys := &resourceKeys{service: s, mode: row.OwnerKeyMode}
+	mode, err := s.custody(ctx, cp, scope, row, owner)
+	if err != nil {
+		return nil, err
+	}
+	keys := &resourceKeys{service: s, mode: mode}
 	label := map[string]string{"monitor": "Perimeter", "sandbox": "bunker"}[kind]
-	switch row.OwnerKeyMode {
+	switch mode {
 	case "tmk":
 		mk, err := s.newMKSession(cp, scope)
 		if err != nil {
@@ -290,6 +294,28 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		return keys, nil
 	}
 	return nil, fmt.Errorf("%s has no supported owner key custody; recreate it", row.Name)
+}
+
+// Controlplane records no custody for a bunker deployed from its own config, so its measured owner key decides.
+func (s *Service) custody(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, owner string) (string, error) {
+	if row.OwnerKeyMode != "" {
+		return row.OwnerKeyMode, nil
+	}
+	mk, err := s.newMKSession(cp, scope)
+	if errors.As(err, new(NoLocalKeys)) {
+		return "umk", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	_, p, err := mk.load(ctx)
+	if err != nil {
+		return "", err
+	}
+	if findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == owner }) == nil {
+		return "umk", nil
+	}
+	return "tmk", nil
 }
 
 type umkRecord struct {
