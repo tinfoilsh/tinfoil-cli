@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -39,6 +40,8 @@ var customGPUContainer = map[string]any{"runtime": "nvidia", "gpus": "all"}
 
 // cvmimage releases each CVM version as a CPU build and a GPU build with this suffix.
 const cvmGPUBuild = "+gpu"
+
+var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 
 // Keep the checked configuration and its measured bindings together through
 // attestation and credential delivery. Never rebuild the source after approval.
@@ -105,7 +108,7 @@ func isSandboxRow(row containerView) bool {
 
 // verifyRelease checks that row runs its release's config and images. A bunker
 // deployed from its own config is checked against the latest sandbox release
-// instead, and its owner approves its image if Tinfoil did not build it.
+// instead, and its owner approves its config if Tinfoil did not build its image.
 func verifyRelease(streams commandIO, row containerView, custom bool) error {
 	ctx := context.Background()
 	repo, tag := row.Repo, row.CurrentTag
@@ -127,8 +130,8 @@ func verifyRelease(streams commandIO, row containerView, custom bool) error {
 	// A tag can be cut from any commit, so the image must also be built from main.
 	for _, container := range release.Containers {
 		hexDigest, built := strings.CutPrefix(container.Image, releaseImageRegistry+repo+"@sha256:")
-		if !built && custom {
-			if err := approveImage(streams, container.Image); err != nil {
+		if !built && custom && pinnedImage.MatchString(container.Image) {
+			if err := approveConfig(streams, row.Name, storageHash([]byte(row.Config))); err != nil {
 				return err
 			}
 			continue
