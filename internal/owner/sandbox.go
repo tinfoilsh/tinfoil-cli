@@ -113,8 +113,8 @@ func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
 		return mkBinding{}, err
 	}
 	volumeID, instance := row.Volumes[SandboxWorkspaceSlot], env["SANDBOX_INSTANCE_ID"]
-	if len(row.Volumes) != 1 || !validLowerUUID(volumeID) {
-		return mkBinding{}, errors.New("bunker has no unique workspace volume binding")
+	if !validLowerUUID(volumeID) {
+		return mkBinding{}, errors.New("bunker has no workspace volume binding")
 	}
 	if !validLowerUUID(instance) {
 		return mkBinding{}, errors.New("bunker release lacks a measured instance ID; use compatible templates")
