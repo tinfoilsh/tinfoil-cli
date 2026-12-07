@@ -220,11 +220,7 @@ cross-check it against your own build or deploy records if unsure.
 
 // approveConfig requires a bunker config Tinfoil did not render to be in the trust
 // file, recording it once the owner pastes the digest the prompt never shows.
-func approveConfig(streams commandIO, trustOpts *trustOptions, name, digest string) error {
-	if trustOpts.trustDangerous {
-		fmt.Fprintf(streams.err, "%s accepting controlplane-chosen config for %s without approving it; nothing recorded\n", errText("DANGEROUS:"), name)
-		return nil
-	}
+func approveConfig(streams commandIO, name, digest string) error {
 	config := "sha256:" + digest
 	policy, err := loadConnectionPolicy()
 	if err != nil || slices.Contains(policy.Configs, config) {

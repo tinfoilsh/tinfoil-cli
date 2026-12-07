@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,7 +118,7 @@ func TestReleaseTemplateBindsOnlyParameters(t *testing.T) {
 				if test.direct {
 					config += releaseDirectNetwork
 				}
-				err := renderedRelease([]byte(template), containerView{Repo: test.repo, Config: form.stored(t, config)})
+				err := renderedRelease([]byte(template), containerView{Repo: test.repo, Config: form.stored(t, config)}, false)
 				if test.message == "" {
 					require.NoError(t, err)
 				} else {
@@ -125,6 +126,37 @@ func TestReleaseTemplateBindsOnlyParameters(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCustomReleaseChoosesSizesCVMBuildAndImage(t *testing.T) {
+	template := releaseTemplate(jsonConfigVersion)
+	own := []releaseChange{
+		{"cpus: 4", "cpus: 16\ngpus: 1"},
+		{"memory: 8192", "memory: 131072"},
+		{jsonConfigVersion + "@", jsonConfigVersion + cvmGPUBuild + "@"},
+		{"ghcr.io/" + defaultSandboxRepo + "@", "ghcr.io/acme/box@"},
+		{"    cpus: 1.5\n", "    cpus: 1.5\n    runtime: nvidia\n    gpus: all\n"},
+	}
+	for _, test := range []struct {
+		name    string
+		changes []releaseChange
+		message string
+	}{
+		{"own sizes, GPU build and image", nil, ""},
+		{"another CVM build", []releaseChange{{cvmGPUBuild + "@", "+debug@"}}, "differs"},
+		{"another CVM version", []releaseChange{{jsonConfigVersion + cvmGPUBuild, "9.9.9" + cvmGPUBuild}}, "differs"},
+		{"another change", []releaseChange{{"egress: open", "egress: closed"}}, "differs"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := storedJSONConfig(t, changedRelease(t, template, slices.Concat(own, test.changes)...))
+			err := renderedRelease([]byte(template), containerView{Config: config}, true)
+			if test.message == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, test.message)
+			}
+		})
 	}
 }
 
@@ -137,7 +169,7 @@ func TestYAMLReleaseParametersAreStrings(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := changedRelease(t, template, change)
-			require.ErrorContains(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: config}), "explicit measured environment")
+			require.ErrorContains(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: config}, false), "explicit measured environment")
 		})
 	}
 }
@@ -148,7 +180,7 @@ func TestJSONReleaseConfigIsComparedByValue(t *testing.T) {
 	stored := storedJSONConfig(t, changedRelease(t, template, releaseOwnerBound, releaseSizeBound))
 	require.Contains(t, stored, `{"PORT":"8080"}`)
 	require.Contains(t, stored, `"cpus":"1.5"`)
-	require.NoError(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: stored}))
+	require.NoError(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: stored}, false))
 	env, err := measuredEnvironment(stored)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"SANDBOX_OWNER_PUBLIC_KEY": "owner-key", "NO_MONITOR": "", "PORT": "8080"}, env)
@@ -176,16 +208,16 @@ func TestJSONReleaseConfigIsComparedByValue(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := changedRelease(t, stored, test.change)
-			require.ErrorContains(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: config}), test.message)
+			require.ErrorContains(t, renderedRelease([]byte(template), containerView{Repo: defaultSandboxRepo, Config: config}, false), test.message)
 		})
 	}
 
 	t.Run("template that has no JSON config", func(t *testing.T) {
 		ambiguous := changedRelease(t, template, releaseChange{"PORT: 8080", "PORT: 0x50"})
-		require.ErrorContains(t, renderedRelease([]byte(ambiguous), containerView{Repo: defaultSandboxRepo, Config: stored}), "translating the release template")
+		require.ErrorContains(t, renderedRelease([]byte(ambiguous), containerView{Repo: defaultSandboxRepo, Config: stored}, false), "translating the release template")
 	})
 	t.Run("template for an earlier version", func(t *testing.T) {
 		earlier := changedRelease(t, template, releaseChange{jsonConfigVersion, earlierConfigVersion})
-		require.ErrorContains(t, renderedRelease([]byte(earlier), containerView{Repo: defaultSandboxRepo, Config: stored}), "translating the release template")
+		require.ErrorContains(t, renderedRelease([]byte(earlier), containerView{Repo: defaultSandboxRepo, Config: stored}, false), "translating the release template")
 	})
 }
