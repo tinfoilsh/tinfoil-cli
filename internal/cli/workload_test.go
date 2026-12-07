@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,6 +126,37 @@ func TestReleaseTemplateBindsOnlyParameters(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCustomReleaseChoosesSizesCVMBuildAndImage(t *testing.T) {
+	template := releaseTemplate(jsonConfigVersion)
+	own := []releaseChange{
+		{"cpus: 4", "cpus: 16\ngpus: 1"},
+		{"memory: 8192", "memory: 131072"},
+		{jsonConfigVersion + "@", jsonConfigVersion + cvmGPUBuild + "@"},
+		{"ghcr.io/" + defaultSandboxRepo + "@", "ghcr.io/acme/box@"},
+		{"    cpus: 1.5\n", "    cpus: 1.5\n    runtime: nvidia\n    gpus: all\n"},
+	}
+	for _, test := range []struct {
+		name    string
+		changes []releaseChange
+		message string
+	}{
+		{"own sizes, GPU build and image", nil, ""},
+		{"another CVM build", []releaseChange{{cvmGPUBuild + "@", "+debug@"}}, "differs"},
+		{"another CVM version", []releaseChange{{jsonConfigVersion + cvmGPUBuild, "9.9.9" + cvmGPUBuild}}, "differs"},
+		{"another change", []releaseChange{{"egress: open", "egress: closed"}}, "differs"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := storedJSONConfig(t, changedRelease(t, template, slices.Concat(own, test.changes)...))
+			err := renderedRelease([]byte(template), containerView{Config: config}, true)
+			if test.message == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, test.message)
+			}
+		})
 	}
 }
 
