@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -31,6 +32,19 @@ const (
 	templateEnvPath         = "containers.env."
 	templateVolumeSizePath  = "volumes.size"
 )
+
+// CVM builds a bunker deployed from its own config may pin, each mapped to the
+// release template's CVM it stands in for.
+var customCVMBuilds = map[string]string{
+	"0.15.5-rc.3+gpu@sha256:430c9e9bdcb9e9a8d5559127c4e23b2b9f0c9569f8bba9b61a9ae6dc141e0d35": "0.15.5-rc.3@sha256:2aec25a363b4eedc87d0d813d4cdf63885d2efbe13cbef87499afe2ab4d09454",
+}
+
+// Sizes a bunker deployed from its own config chooses; its host bounds them.
+var customResources = []string{"cpus", "memory", "gpus"}
+
+var customGPUContainer = map[string]any{"runtime": "nvidia", "gpus": "all"}
+
+var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 
 // Keep the checked configuration and its measured bindings together through
 // attestation and credential delivery. Never rebuild the source after approval.
@@ -65,24 +79,27 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 	if err != nil {
 		return nil, err
 	}
-	if !trustOpts.trustDangerous && !custom {
+	if !trustOpts.trustDangerous {
 		check := rootOpts.connections.verifyRelease
 		if check == nil {
 			check = verifyRelease
 		}
-		if err := check(row); err != nil {
+		unbuilt, err := check(repository, row)
+		if err != nil {
 			return nil, fmt.Errorf("verifying %s as release %s of %s: %w; --dangerous skips this check", row.Name, row.CurrentTag, repository, err)
 		}
+		if unbuilt != "" {
+			if err := approveImage(streams, unbuilt); err != nil {
+				return nil, err
+			}
+		}
 	}
-	if custom {
-		// Tinfoil did not render its config, so the owner approves that exact config instead of a source.
-		if assertion != (verify.Pin{}) {
-			return nil, errors.New("bunkers deployed from your own config take no --repo or --project")
-		}
-		if err := approveConfig(streams, trustOpts, row.Name, digest); err != nil {
-			return nil, err
-		}
-	} else if err := trustConnectionSource(streams, trustOpts, target.source, assertion); err != nil {
+	source := target.source
+	if local {
+		// The config was checked against the release, so the gate decides on its repository.
+		source = verify.Pin{Repo: defaultSandboxRepo}
+	}
+	if err := trustConnectionSource(streams, trustOpts, source, assertion); err != nil {
 		return nil, err
 	}
 	workload := &workloadTarget{containerView: row, source: target.source, env: env}
@@ -98,41 +115,56 @@ func isSandboxRow(row containerView) bool {
 	return row.Repo == defaultSandboxRepo || err == nil && env[sandboxOwnerEnv] != ""
 }
 
-func verifyRelease(row containerView) error {
+// verifyRelease returns the image an owner must approve, if the bunker runs one Tinfoil did not build.
+func verifyRelease(repo string, row containerView) (string, error) {
 	ctx := context.Background()
-	template, err := selfupdate.ReleaseAsset(ctx, row.Repo, row.CurrentTag, releaseTemplateName, releaseTemplateWorkflow, configendorsement.MaxConfigSize)
+	tag, custom := row.CurrentTag, row.Repo != repo
+	if custom {
+		latest, err := selfupdate.LatestReleaseTag(ctx, repo)
+		if err != nil {
+			return "", err
+		}
+		tag = latest
+	}
+	template, err := selfupdate.ReleaseAsset(ctx, repo, tag, releaseTemplateName, releaseTemplateWorkflow, configendorsement.MaxConfigSize)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var release struct{ Containers []struct{ Image string } }
-	if err := errors.Join(renderedRelease(template, row), yaml.Unmarshal(template, &release)); err != nil {
-		return err
+	if err := errors.Join(renderedRelease(template, row, custom), yaml.Unmarshal([]byte(row.Config), &release)); err != nil {
+		return "", err
 	}
+	var unbuilt string
 	// A tag can be cut from any commit, so the image must also be built from main.
 	for _, container := range release.Containers {
-		digest, err := hex.DecodeString(strings.TrimPrefix(container.Image, releaseImageRegistry+row.Repo+"@sha256:"))
-		if err != nil || len(digest) != sha256.Size {
-			return fmt.Errorf("unexpected image %s", container.Image)
+		hexDigest, built := strings.CutPrefix(container.Image, releaseImageRegistry+repo+"@sha256:")
+		if !built && custom && pinnedImage.MatchString(container.Image) {
+			unbuilt = container.Image
+			continue
 		}
-		if err := selfupdate.VerifyProvenance(ctx, row.Repo, releaseImageWorkflow, releaseImageRef, [sha256.Size]byte(digest)); err != nil {
-			return fmt.Errorf("image %s: %w", container.Image, err)
+		digest, err := hex.DecodeString(hexDigest)
+		if err != nil || len(digest) != sha256.Size {
+			return "", fmt.Errorf("unexpected image %s", container.Image)
+		}
+		if err := selfupdate.VerifyProvenance(ctx, repo, releaseImageWorkflow, releaseImageRef, [sha256.Size]byte(digest)); err != nil {
+			return "", fmt.Errorf("image %s: %w", container.Image, err)
 		}
 	}
-	return nil
+	return unbuilt, nil
 }
 
 // renderedRelease reports an error unless row's config is the release template
 // with only its parameters bound.
-func renderedRelease(template []byte, row containerView) error {
+func renderedRelease(template []byte, row containerView, custom bool) error {
 	env, err := measuredEnvironment(row.Config)
 	if err == nil && isJSONConfig([]byte(row.Config)) {
-		return renderedJSONRelease(template, row, env)
+		return renderedJSONRelease(template, row, env, custom)
 	}
 	var want, got, direct, certProxy yaml.Node
 	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got), yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
 		return err
 	}
-	if row.Repo == defaultSandboxRepo && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
+	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
 		overlay(want.Content[0], direct.Content[0])
 		// Bunkers created before the owner relay still carry cert-proxy.
 		if !rendered(&want, &got, "") {
@@ -147,7 +179,7 @@ func renderedRelease(template []byte, row containerView) error {
 
 // renderedJSONRelease is renderedRelease for a row whose config is JSON. The
 // release template is YAML, so its translation is what the config must match.
-func renderedJSONRelease(template []byte, row containerView, env map[string]string) error {
+func renderedJSONRelease(template []byte, row containerView, env map[string]string, custom bool) error {
 	translated, err := yamlconfig.ToJSON(template, tinfoilconfig.Options{})
 	if err != nil {
 		return fmt.Errorf("translating the release template: %w", err)
@@ -156,7 +188,28 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got), json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
 		return err
 	}
-	if row.Repo == defaultSandboxRepo && env["NO_MONITOR"] == "1" {
+	if custom {
+		if build, ok := got["cvm-version"].(string); ok && want["cvm-version"] == customCVMBuilds[build] {
+			want["cvm-version"] = build
+		}
+		for _, name := range customResources {
+			if size, ok := got[name].(float64); ok && size >= 1 {
+				want[name] = size
+			}
+		}
+		wanted, _ := want["containers"].([]any)
+		running, _ := got["containers"].([]any)
+		if len(wanted) == 1 && len(running) == 1 {
+			container, _ := wanted[0].(map[string]any)
+			deployed, _ := running[0].(map[string]any)
+			// verifyRelease checks the image itself.
+			container["image"] = deployed["image"]
+			if want["gpus"] != nil {
+				overlayJSON(container, customGPUContainer)
+			}
+		}
+	}
+	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" {
 		overlayJSON(want, direct)
 		// Bunkers created before the owner relay still carry cert-proxy.
 		if !renderedJSON(want, got, "") {
@@ -164,6 +217,9 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 		}
 	}
 	if !renderedJSON(want, got, "") {
+		if custom {
+			return errors.New("its config differs from the latest release template beyond its resources, image and CVM")
+		}
 		return errors.New("its config differs from the release template")
 	}
 	return nil

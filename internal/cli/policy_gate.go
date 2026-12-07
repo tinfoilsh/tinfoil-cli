@@ -218,30 +218,29 @@ cross-check it against your own build or deploy records if unsure.
 	}
 }
 
-// approveConfig requires a bunker config Tinfoil did not render to be in the trust
+// approveImage requires a bunker image Tinfoil did not build to be in the trust
 // file, recording it once the owner pastes the digest the prompt never shows.
-func approveConfig(streams commandIO, trustOpts *trustOptions, name, digest string) error {
-	if trustOpts.trustDangerous {
-		fmt.Fprintf(streams.err, "%s accepting controlplane-chosen config for %s without approving it; nothing recorded\n", errText("DANGEROUS:"), name)
-		return nil
+func approveImage(streams commandIO, image string) error {
+	name, digest, ok := strings.Cut(image, "@sha256:")
+	if !ok {
+		return fmt.Errorf("unexpected bunker image %q", image)
 	}
-	config := "sha256:" + digest
 	policy, err := loadConnectionPolicy()
-	if err != nil || slices.Contains(policy.Configs, config) {
+	if err != nil || slices.Contains(policy.Images, image) {
 		return err
 	}
 	if policy.Mode == policyModeFrozen || !term.IsTerminal(int(streamFD(streams.in))) {
-		return fmt.Errorf("%s runs a config Tinfoil did not render\nAdd the digest \"tinfoil container config FILE\" prints for it to the configs section of %s after checking it", name, policy.Path())
+		return fmt.Errorf("this bunker runs %s, which Tinfoil did not build\nAdd %s@sha256:<your build's digest> to the images section of %s after checking it", name, name, policy.Path())
 	}
-	fmt.Fprintf(streams.err, "%s runs a config Tinfoil did not render.\n%s ", valueText(name), askText("Paste the digest \"tinfoil container config FILE\" prints for it to approve it:"))
+	fmt.Fprintf(streams.err, "This bunker runs %s, which Tinfoil did not build.\n%s ", valueText(name), askText("Paste the sha256 digest of your build to approve it:"))
 	scanner := bufio.NewScanner(streams.in)
 	if !scanner.Scan() || !strings.HasSuffix(strings.TrimSpace(scanner.Text()), digest) {
-		return fmt.Errorf("refusing %s: that is not the digest of the config it runs", name)
+		return fmt.Errorf("refusing %s: that is not the digest this bunker runs", name)
 	}
-	if err := policy.ApproveConfig(config); err != nil {
-		return fmt.Errorf("recording %s: %w", config, err)
+	if err := policy.ApproveImage(image); err != nil {
+		return fmt.Errorf("recording %s: %w", image, err)
 	}
-	fmt.Fprintf(streams.err, "Recorded %s in %s\n", config, policy.Path())
+	fmt.Fprintf(streams.err, "Recorded %s in %s\n", image, policy.Path())
 	return nil
 }
 

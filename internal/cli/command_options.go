@@ -214,7 +214,7 @@ type connectionDependencies struct {
 	proxyClient           func(context.Context, string, verify.Pin) (*http.Client, error)
 	serveProxy            func(string, http.Handler) error
 	verifySandboxEvidence sandboxEvidenceVerifier
-	verifyRelease         func(row containerView) error
+	verifyRelease         func(repo string, row containerView) (string, error)
 }
 
 type commandDependencies struct {

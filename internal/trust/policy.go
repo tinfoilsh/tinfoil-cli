@@ -49,8 +49,10 @@ type Policy struct {
 	// repositories; an entry in one never matches a name in the other.
 	Allow  AllowList `json:"allow"`
 	GitHub AllowList `json:"github,omitzero"`
-	// Configs holds digests of bunker configs Tinfoil did not render, each approved by hand.
+	// Configs is what v0.19.29 recorded for approved bunker configs; kept so those trust files still load.
 	Configs []string `json:"configs,omitempty"`
+	// Images holds bunker images Tinfoil did not build, each approved by digest.
+	Images []string `json:"images,omitempty"`
 
 	path string
 }
@@ -439,8 +441,8 @@ func (p *Policy) RecordPin(pin verify.Pin) (bool, error) {
 	return true, p.save()
 }
 
-func (p *Policy) ApproveConfig(digest string) error {
-	p.Configs = append(p.Configs, digest)
+func (p *Policy) ApproveImage(image string) error {
+	p.Images = append(p.Images, image)
 	return p.save()
 }
 
