@@ -19,6 +19,7 @@ import (
 	configendorsement "github.com/tinfoilsh/tinfoil-go/endorsement/config"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -32,12 +33,6 @@ const (
 	templateEnvPath         = "containers.env."
 	templateVolumeSizePath  = "volumes.size"
 )
-
-// CVM builds a bunker deployed from its own config may pin, each mapped to the
-// release template's CVM it stands in for.
-var customCVMBuilds = map[string]string{
-	"0.15.5-rc.3+gpu@sha256:430c9e9bdcb9e9a8d5559127c4e23b2b9f0c9569f8bba9b61a9ae6dc141e0d35": "0.15.5-rc.3@sha256:2aec25a363b4eedc87d0d813d4cdf63885d2efbe13cbef87499afe2ab4d09454",
-}
 
 // Sizes a bunker deployed from its own config chooses; its host bounds them.
 var customResources = []string{"cpus", "memory", "gpus"}
@@ -189,7 +184,12 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 		return err
 	}
 	if custom {
-		if build, ok := got["cvm-version"].(string); ok && want["cvm-version"] == customCVMBuilds[build] {
+		// Attestation checks the CVM build, so the CPU or GPU build of the template's version may run.
+		build, _ := got["cvm-version"].(string)
+		release, _ := want["cvm-version"].(string)
+		built, _, _ := strings.Cut(build, "@")
+		pinned, _, _ := strings.Cut(release, "@")
+		if version := semver.Canonical("v" + built); version != "" && version == semver.Canonical("v"+pinned) {
 			want["cvm-version"] = build
 		}
 		for _, name := range customResources {
