@@ -18,7 +18,6 @@ import (
 	configendorsement "github.com/tinfoilsh/tinfoil-go/endorsement/config"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"go.yaml.in/yaml/v3"
-	"golang.org/x/mod/semver"
 )
 
 const (
@@ -37,6 +36,9 @@ const (
 var customResources = []string{"cpus", "memory", "gpus"}
 
 var customGPUContainer = map[string]any{"runtime": "nvidia", "gpus": "all"}
+
+// cvmimage releases each CVM version as a CPU build and a GPU build with this suffix.
+const cvmGPUBuild = "+gpu"
 
 // Keep the checked configuration and its measured bindings together through
 // attestation and credential delivery. Never rebuild the source after approval.
@@ -204,7 +206,7 @@ func takeOwnChoices(want, got map[string]any) {
 	release, _ := want["cvm-version"].(string)
 	built, _, _ := strings.Cut(build, "@")
 	pinned, _, _ := strings.Cut(release, "@")
-	if version := semver.Canonical("v" + built); version != "" && version == semver.Canonical("v"+pinned) {
+	if pinned != "" && strings.TrimSuffix(built, cvmGPUBuild) == pinned {
 		want["cvm-version"] = build
 	}
 	for _, name := range customResources {
