@@ -218,7 +218,12 @@ func TestDirectProfileUnlocksOverAttestedOwnerSSH(t *testing.T) {
 				}
 				defer server.Close()
 				go ssh.DiscardRequests(global)
-				channel, pending, err := (<-channels).Accept()
+				next := <-channels
+				if next.ChannelType() != "session" {
+					next.Reject(ssh.Prohibited, "only owner commands")
+					return
+				}
+				channel, pending, err := next.Accept()
 				if err != nil {
 					return
 				}
@@ -268,6 +273,7 @@ func TestDirectProfileUnlocksOverAttestedOwnerSSH(t *testing.T) {
 			s := &sandboxSession{box: containerView{Name: "work", Domain: "sandbox.invalid"}, ownerKey: owner, keys: keys, noMonitor: true, expires: time.Now().Add(time.Hour),
 				binding: mkBinding{Account: "personal", ContainerID: "11111111-1111-4111-8111-111111111111", InstanceID: &instance, VolumeID: &volumeID},
 				profile: ConnectionInfo{HostName: address, Port: portNumber, HostKey: host.PublicKey()}}
+			s.owner = &sandboxOwner{dial: s.dial}
 			err := s.enroll(t.Context())
 			require.NoError(t, err)
 			status := <-calls
