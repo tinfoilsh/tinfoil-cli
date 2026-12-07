@@ -155,7 +155,7 @@ func renderedRelease(template []byte, row containerView, custom bool) error {
 	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got), yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
 		return err
 	}
-	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
+	if row.Repo == defaultSandboxRepo && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
 		overlay(want.Content[0], direct.Content[0])
 		// Bunkers created before the owner relay still carry cert-proxy.
 		if !rendered(&want, &got, "") {
