@@ -33,29 +33,6 @@ func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClie
 	update.Long = "Review and apply a release update, switching traffic automatically. The shared update plan and downtime confirmation still apply, including with --no-wait."
 	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "metrics")
 	group.AddCommand(update, metrics, newManagedCreateCmd(pollingOpts, newScope, identityOpts, outputOpts, &waitOptions{}, group.Name()))
-	if group.Name() == "bunker" {
-		group.AddCommand(newSandboxKeyCmd(newScope, identityOpts))
-	}
-}
-
-func newSandboxKeyCmd(newScope scopeClientFactory, identityOpts *identityOptions) *cobra.Command {
-	return &cobra.Command{
-		Use: "key", Short: "Save a synced owner key for a bunker deployed from your own config", Args: cobra.NoArgs,
-		Long: `Needs "tinfoil login --sync". Put the printed entries in the env of the
-bunker release's config, then deploy it with "tinfoil container create --config".`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			scope, client, err := newScope(commandStreams(cmd))
-			if err != nil {
-				return err
-			}
-			_, owner, err := prepareResourceKeys(commandStreams(cmd), identityOpts, cmd.Context(), client, scope, "bunker", false, "")
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "- %s: %q\n- %s: %q\n", sandboxOwnerEnv, owner, sandboxInstanceEnv, uuid.NewString())
-			return nil
-		},
-	}
 }
 
 func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, kind, name string) *cobra.Command {

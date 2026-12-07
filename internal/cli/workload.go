@@ -86,10 +86,6 @@ func resolveWorkload(streams commandIO, rootOpts *rootOptions, trustOpts *trustO
 		return nil, err
 	}
 	workload := &workloadTarget{containerView: row, source: target.source, env: env}
-	if custom {
-		// Controlplane records custody only for bunkers it renders; others use synced keys.
-		workload.OwnerKeyMode = "tmk"
-	}
 	if local {
 		workload.config, err = connection.NewConfig([]byte(row.Config))
 	}
