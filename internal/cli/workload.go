@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -40,6 +41,9 @@ var customGPUContainer = map[string]any{"runtime": "nvidia", "gpus": "all"}
 
 // cvmimage releases each CVM version as a CPU build and a GPU build with this suffix.
 const cvmGPUBuild = "+gpu"
+
+// A volume a bunker deployed from its own config may add beside the release's: data only, mounted at /mnt/<name>.
+var extraVolume = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 
@@ -226,6 +230,18 @@ func takeOwnChoices(want, got map[string]any) {
 		if want["gpus"] != nil {
 			overlayJSON(container, customGPUContainer)
 		}
+		volumes, _ := want["volumes"].([]any)
+		mounts, _ := container["persistent_volumes"].([]any)
+		added, _ := got["volumes"].([]any)
+		for _, volume := range added[min(len(volumes), len(added)):] {
+			name, _ := volume.(map[string]any)["name"].(string)
+			if !extraVolume.MatchString(name) || slices.ContainsFunc(volumes, func(v any) bool { return v.(map[string]any)["name"] == name }) {
+				break
+			}
+			volumes = append(volumes, map[string]any{"name": name})
+			mounts = append(mounts, name+":/mnt/"+name)
+		}
+		want["volumes"], container["persistent_volumes"] = volumes, mounts
 	}
 }
 
