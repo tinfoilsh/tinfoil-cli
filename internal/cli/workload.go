@@ -234,7 +234,8 @@ func takeOwnChoices(want, got map[string]any) {
 		mounts, _ := container["persistent_volumes"].([]any)
 		added, _ := got["volumes"].([]any)
 		for _, volume := range added[min(len(volumes), len(added)):] {
-			name, _ := volume.(map[string]any)["name"].(string)
+			entry, _ := volume.(map[string]any)
+			name, _ := entry["name"].(string)
 			if !extraVolume.MatchString(name) || slices.ContainsFunc(volumes, func(v any) bool { return v.(map[string]any)["name"] == name }) {
 				break
 			}
