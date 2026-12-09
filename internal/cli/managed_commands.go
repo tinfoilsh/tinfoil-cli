@@ -291,7 +291,7 @@ with those, storage keys are created on first open and kept only on that machine
 		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
 		cmd.Flags().IntVar(&cpus, "cpus", 0, "vCPUs, from the sizes Tinfoil allows your organization (default: the release's)")
 		cmd.Flags().IntVar(&memoryGB, "memory", 0, "Memory in GB, from the sizes Tinfoil allows your organization (default: the release's)")
-		cmd.Flags().IntVar(&gpus, "gpus", 0, "GPUs, from the counts Tinfoil allows your organization (default: none)")
+		cmd.Flags().IntVar(&gpus, "gpus", 0, "GPUs, from the counts Tinfoil allows your organization (default: the release's)")
 	}
 	return cmd
 }
