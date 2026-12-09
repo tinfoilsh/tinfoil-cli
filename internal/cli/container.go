@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -56,6 +57,8 @@ func newContainerCommand(pollingOpts *pollingOptions, newClient authenticatedCli
 	containerCmd.AddCommand(newContainerMetricsCommand(newClient, &containerMetricsOptions{}))
 	containerCmd.AddCommand(newContainerHostsCommand(newClient, outputOpts))
 	containerCmd.AddCommand(newContainerConnectCommand(newClient, &containerConnectOptions{}, &proxyOptions{}, rootOpts, &trustOptions{}))
+	containerCmd.AddCommand(newContainerConfigCommand())
+	containerCmd.AddCommand(newContainerNetworkCommand(newClient, outputOpts))
 	return containerCmd
 }
 
@@ -297,6 +300,13 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 			if containerCreateOpts.createCustomDomain != "" {
 				body["custom_domain"] = containerCreateOpts.createCustomDomain
 			}
+			if slices.ContainsFunc(networkPolicyFlags, cmd.Flags().Changed) {
+				policy := containerNetworkPolicy{Public: true, EgressMode: networkEgressUnrestricted}
+				if err := containerCreateOpts.createNetwork.apply(client, &policy); err != nil {
+					return err
+				}
+				body["network_policy"] = policy
+			}
 			if containerCreateOpts.createHost != "" && len(requests) == 0 {
 				body["host_name"] = containerCreateOpts.createHost
 			}
@@ -358,6 +368,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 	containerCreateCmd.Flags().StringArrayVar(&containerCreateOpts.createSSHKeys, "ssh-key", nil, "Org SSH key name (debug only); may be repeated")
 	containerCreateCmd.Flags().StringArrayVar(&containerCreateOpts.createVolumes, "volume", nil, "Volume to attach before the first deploy, as <id|name>[:<mount name>]; may be repeated")
 	containerCreateCmd.Flags().Int32Var(&containerCreateOpts.createDisplayOrder, "display-order", 0, "Sort order of this instance within its project")
+	addNetworkPolicyFlags(containerCreateCmd, &containerCreateOpts.createNetwork)
 	return containerCreateCmd
 }
 
@@ -473,8 +484,8 @@ func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authentica
 		Use:   "update [id|name]",
 		Short: "Update a running container to a new tag or configuration",
 		Long: `Multi-GPU containers and those with persistent volumes stop first, so their
-update has downtime. An update without downtime starts as soon as its plan is
-shown; pass --dry-run to see the plan only.
+update has downtime. Every update shows its plan and asks you to confirm it;
+pass --yes to skip the prompt, or --dry-run to see the plan only.
 
 With --host the container moves to another host without downtime and nothing
 else changes. Containers that update with downtime cannot move this way: stop
@@ -495,7 +506,7 @@ them, then run "tinfoil container deploy --host".`,
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
-	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan, including any downtime")
+	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan without prompting")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateDryRun, "dry-run", false, "Show the update plan and stop without changing anything")
 	return containerUpdateCmd
 }

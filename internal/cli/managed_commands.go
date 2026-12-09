@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -57,7 +55,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, wait, cmd, args)
 		}
 		cmd.Flags().StringVar(&opts.updateTag, "tag", "", "Release tag to update to")
-		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan, including any downtime")
+		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan without prompting")
 	case "metrics":
 		opts := &containerMetricsOptions{}
 		cmd.Short = "Show " + kind + " resource metrics"
@@ -73,7 +71,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 }
 
 func checkManagedKind(kind string, row containerView) error {
-	if kind != "" && (row.Repo != managedRepo(kind) || row.Debug) {
+	if kind != "" && (row.Repo != managedRepo(kind) && (kind != "bunker" || !isSandboxRow(row)) || row.Debug) {
 		return fmt.Errorf("%s is not a production %s", row.Name, kind)
 	}
 	return nil
@@ -103,7 +101,7 @@ func resolveOwnMonitor(scope accountScope, client *cpClient, identifier string) 
 		return nil, nil, err
 	}
 	sandboxes := slices.DeleteFunc(rows, func(row containerView) bool {
-		return row.Repo != defaultSandboxRepo || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
+		return !isSandboxRow(row) || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
 	})
 	return monitor, sandboxes, nil
 }
@@ -240,7 +238,7 @@ with those, storage keys are created on first open and kept only on that machine
 					body["network_policy"] = sandboxNetworkPolicy(selected.ID)
 					fmt.Fprintf(cmd.ErrOrStderr(), "Perimeter: %s (%s). Service access requires it to be running and unlocked.\n", selected.Name, statusLabel(selected.Status))
 				}
-				variables["SANDBOX_INSTANCE_ID"] = uuid.NewString()
+				variables[sandboxInstanceEnv] = uuid.NewString()
 				if workspace != "" {
 					volume, err := lookupSandboxWorkspace(client, workspace)
 					if err != nil {
@@ -267,7 +265,8 @@ with those, storage keys are created on first open and kept only on that machine
 			if err != nil {
 				return err
 			}
-			body["owner_key_mode"], body["owner_public_key"] = mode, owner
+			body["owner_key_mode"] = mode
+			variables[map[string]string{"perimeter": monitorOwnerEnv, "bunker": sandboxOwnerEnv}[kind]] = owner
 			fmt.Fprintln(cmd.ErrOrStderr(), "Creating and publishing configuration. Storage remains billable until deleted.")
 			var created containerView
 			if _, err := client.do("POST", "/api/containers", nil, body, &created); err != nil {
@@ -327,7 +326,7 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 	if !userKeys {
 		service, err := ownerService(streams, identityOpts, client)
 		if err != nil {
-			return "", "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+			return "", "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, kind)
 		}
 		public, err := service.PrepareResourceKeys(ctx, client.transport(), owner.Scope(scope), map[string]string{"perimeter": "monitor", "bunker": "sandbox"}[kind])
 		if err != nil {
@@ -365,8 +364,7 @@ func creationOwnerKey(publicFile, identity string) (string, error) {
 	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 || key.Type() != ssh.KeyAlgoED25519 {
 		return "", errors.New("owner must be one Ed25519 SSH public key without authorized_keys options")
 	}
-	public := key.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey)
-	return "ed25519:" + base64.StdEncoding.EncodeToString(public), nil
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
 func managedRepo(kind string) string {

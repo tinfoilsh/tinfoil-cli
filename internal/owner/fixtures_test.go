@@ -66,9 +66,6 @@ func (f relayVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 func (f relayVerifier) MonitorHost(string, verify.Pin) (ssh.PublicKey, error) {
 	panic("unexpected Monitor verification")
 }
-func (f relayVerifier) DirectEvidence(context.Context, string, verify.Pin) (connection.Evidence, error) {
-	panic("unexpected direct verification")
-}
 
 type hostEvidence struct {
 	host    ssh.PublicKey
@@ -102,10 +99,10 @@ func testService() *Service {
 func newMKSession(cp *cpClient, scope Scope) (*mkSession, error) {
 	return cp.service.newMKSession(cp.Client, scope)
 }
-func resolveResourceKeys(ctx context.Context, cp *cpClient, scope Scope, row containerView, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
+func resolveResourceKeys(ctx context.Context, cp *cpClient, scope Scope, row containerView, owner, kind string, binding mkBinding, dir string, bind bool) (*resourceKeys, error) {
 	service := *cp.service
 	service.Home, service.IdentityFile, service.AgentSocket = os.UserHomeDir, attestSSHIdentity, os.Getenv("SSH_AUTH_SOCK")
-	return service.resolveResourceKeys(ctx, cp.Client, scope, row, kind, binding, dir, bind)
+	return service.resolveResourceKeys(ctx, cp.Client, scope, row, owner, kind, binding, dir, bind)
 }
 func saveUMKRecord(path string, record *umkRecord) (*umkRecord, error) {
 	return testService().saveUMKRecord(path, record)

@@ -10,6 +10,15 @@ type NetworkPolicy struct {
 	Public     bool   `json:"public"`
 	EgressMode string `json:"egress_mode"`
 	Egress     []Peer `json:"egress"`
+
+	Destinations []Destination `json:"destinations,omitempty"`
+}
+
+type Destination struct {
+	Name     string `json:"name,omitempty"`
+	CIDR     string `json:"cidr"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
 }
 
 type Peer struct {
@@ -80,8 +89,7 @@ type Container struct {
 	VolumeSlots []VolumeSlot      `json:"volume_slots,omitempty"`
 	Volumes     map[string]string `json:"volumes,omitempty"`
 
-	OwnerKeyMode   string `json:"owner_key_mode,omitempty"`
-	OwnerPublicKey string `json:"owner_public_key,omitempty"`
+	OwnerKeyMode string `json:"owner_key_mode,omitempty"`
 }
 
 type CandidateConfig struct {

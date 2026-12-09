@@ -52,6 +52,13 @@ type containerCreateOptions struct {
 	createVariables         []string
 	createVolumes           []string
 	createYes               bool
+	createNetwork           networkPolicyOptions
+}
+
+type networkPolicyOptions struct {
+	public, private                                  bool
+	egress                                           string
+	allow, allowContainers, remove, removeContainers []string
 }
 
 type containerDeleteOptions struct {
@@ -92,6 +99,9 @@ type forwardOptions struct {
 	forwardPorts    []string
 	forwardSealedTo string
 	forwardStdio    uint
+	// configReported is set by ssh and scp, which report a translated config
+	// before they start this command as their proxy.
+	configReported bool
 }
 
 type headersOptions struct {
@@ -105,6 +115,8 @@ type httpPostOptions struct {
 
 type identityOptions struct {
 	attestSSHIdentity string
+	// bunkerOwner is the owner key a member was given for the bunker it logs in to.
+	bunkerOwner string
 }
 
 type modelListOptions struct {
@@ -183,6 +195,7 @@ type rootOptions struct {
 	enclaveHost      string
 	localConfigBytes []byte
 	localConfigFile  string
+	notices          func() io.Writer
 	project          string
 	publicRegistry   bool
 	repo             string
@@ -201,7 +214,7 @@ type connectionDependencies struct {
 	proxyClient           func(context.Context, string, verify.Pin) (*http.Client, error)
 	serveProxy            func(string, http.Handler) error
 	verifySandboxEvidence sandboxEvidenceVerifier
-	verifyRelease         func(row containerView) error
+	verifyRelease         func(streams commandIO, row containerView, custom bool) error
 }
 
 type commandDependencies struct {

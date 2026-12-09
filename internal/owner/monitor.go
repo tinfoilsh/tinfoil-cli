@@ -61,9 +61,6 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		return nil, errors.New("Perimeter has no published SSH port")
 	}
 	s.notify(MonitorRunning, row.Name)
-	if row.Environment[MonitorOwnerEnv] != row.OwnerPublicKey {
-		return nil, errors.New("Perimeter's measured owner is not its owner key")
-	}
 	dir, err := s.monitorRecord(scope, row)
 	if err != nil {
 		return nil, err
@@ -75,7 +72,7 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		}
 	}()
 	binding := mkBinding{Account: scope.Account(), ContainerID: row.ID}
-	if m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, "monitor", binding, dir, true); err != nil {
+	if m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true); err != nil {
 		return nil, err
 	}
 	if _, err := UpdateProfile(dir, func(p *Profile) error {
@@ -114,7 +111,7 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 	m.request = func(method, path string, input, out any) error {
 		return monitorOwnerRequest(m.client, m.dir, method, path, input, out)
 	}
-	if err := m.open(ctx, row.Name, row.OwnerPublicKey, binding, restoreDevice); err != nil {
+	if err := m.open(ctx, row.Name, row.Environment[MonitorOwnerEnv], binding, restoreDevice); err != nil {
 		return nil, err
 	}
 	s.notify(MonitorUnlocked, row.Name)
@@ -311,9 +308,9 @@ func (m *Monitor) Close() { m.close() }
 // Address is the Perimeter's SSH endpoint.
 func (m *Monitor) Address() string { return m.address }
 
-func (m *Monitor) ValidateSandboxCustody(row controlplane.Container) error {
-	if m.keys.mode == "umk" && row.OwnerKeyMode == "tmk" {
-		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", row.Name)
+func (m *Monitor) ValidateSandboxCustody(name, mode string) error {
+	if m.keys.mode == "umk" && mode == "tmk" {
+		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", name)
 	}
 	return nil
 }

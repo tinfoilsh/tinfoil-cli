@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -267,7 +267,7 @@ func testUserKey(t *testing.T) (string, string) {
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "owner.pub")
 	require.NoError(t, os.WriteFile(path, ssh.MarshalAuthorizedKey(key), 0600))
-	return owner, path
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), path
 }
 
 func TestManagedCreateUsesContainerRecovery(t *testing.T) {
@@ -306,11 +306,10 @@ func TestManagedCreateUsesContainerRecovery(t *testing.T) {
 						var body map[string]json.RawMessage
 						require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 						require.JSONEq(t, `"umk"`, string(body["owner_key_mode"]))
-						require.JSONEq(t, fmt.Sprintf("%q", owner), string(body["owner_public_key"]))
+						require.NotContains(t, body, "owner_public_key")
 						var variables map[string]string
 						require.NoError(t, json.Unmarshal(body["variables"], &variables))
-						require.NotContains(t, variables, monitorOwnerEnv, "controlplane renders the measured owner key")
-						require.NotContains(t, variables, sandboxOwnerEnv, "controlplane renders the measured owner key")
+						require.Equal(t, owner, variables[map[string]string{"perimeter": monitorOwnerEnv, "bunker": sandboxOwnerEnv}[kind]])
 						if kind == "bunker" {
 							require.True(t, looksLikeUUID(variables["SANDBOX_INSTANCE_ID"]))
 							var policy containerNetworkPolicy
@@ -391,13 +390,14 @@ func TestSyncedCreateSavesKeysBeforeAllocation(t *testing.T) {
 			json.NewEncoder(w).Encode(monitor)
 		case "POST /api/containers":
 			var body struct {
-				Mode  string `json:"owner_key_mode"`
-				Owner string `json:"owner_public_key"`
+				Mode      string            `json:"owner_key_mode"`
+				Variables map[string]string `json:"variables"`
 			}
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(t, "tmk", body.Mode)
 			payload := keys.payload(t, dek, mkContext{APIOrigin: fixedAPIOrigin, UserID: "user_owner", DEKID: *keys.dekID})
-			saved := findKey(payload, func(k *mkResource) bool { return k.OwnerPublicKey == body.Owner })
+			owner := cmp.Or(body.Variables[monitorOwnerEnv], body.Variables[sandboxOwnerEnv])
+			saved := findKey(payload, func(k *mkResource) bool { return k.OwnerPublicKey == owner })
 			assert.NotNil(t, saved, "the key bundle holds the owner key before allocation")
 			assert.Nil(t, saved.Binding)
 			created = append(created, saved.Kind)

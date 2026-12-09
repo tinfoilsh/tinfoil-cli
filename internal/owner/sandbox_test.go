@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
+	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 	"golang.org/x/crypto/ssh"
@@ -150,7 +151,7 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 				keys.umkPath, err = umkRecordPath(scope, "11111111-1111-4111-8111-111111111111")
 				require.NoError(t, err)
 			}
-			s := &sandboxSession{box: containerView{Name: "work", OwnerPublicKey: owner}, keys: keys, monitor: m, expires: time.Now().Add(time.Hour),
+			s := &sandboxSession{box: containerView{Name: "work"}, ownerKey: owner, keys: keys, monitor: m, expires: time.Now().Add(time.Hour),
 				binding: mkBinding{Account: "personal", ContainerID: "11111111-1111-4111-8111-111111111111", InstanceID: &instance, VolumeID: &volume},
 				owner:   rpc}
 			err = s.enroll(t.Context())
@@ -217,7 +218,12 @@ func TestDirectProfileUnlocksOverAttestedOwnerSSH(t *testing.T) {
 				}
 				defer server.Close()
 				go ssh.DiscardRequests(global)
-				channel, pending, err := (<-channels).Accept()
+				next := <-channels
+				if next.ChannelType() != "session" {
+					next.Reject(ssh.Prohibited, "only owner commands")
+					return
+				}
+				channel, pending, err := next.Accept()
 				if err != nil {
 					return
 				}
@@ -264,9 +270,10 @@ func TestDirectProfileUnlocksOverAttestedOwnerSSH(t *testing.T) {
 				require.NoError(t, err)
 			}
 			instance, volumeID := "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
-			s := &sandboxSession{box: containerView{Name: "work", Domain: "sandbox.invalid", OwnerPublicKey: owner}, keys: keys, noMonitor: true, expires: time.Now().Add(time.Hour),
+			s := &sandboxSession{box: containerView{Name: "work", Domain: "sandbox.invalid"}, ownerKey: owner, keys: keys, noMonitor: true, expires: time.Now().Add(time.Hour),
 				binding: mkBinding{Account: "personal", ContainerID: "11111111-1111-4111-8111-111111111111", InstanceID: &instance, VolumeID: &volumeID},
 				profile: ConnectionInfo{HostName: address, Port: portNumber, HostKey: host.PublicKey()}}
+			s.owner = &sandboxOwner{dial: s.dial}
 			err := s.enroll(t.Context())
 			require.NoError(t, err)
 			status := <-calls
@@ -320,7 +327,9 @@ func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 		if name == "elsewhere" {
 			f.monitor = "88888888-8888-4888-8888-888888888888"
 		}
-		f.owner = &fakeSandboxOwner{owner: ed25519.NewKeyFromSeed(f.key.OwnerSeed).Public().(ed25519.PublicKey), reply: func(r ownerCall) any {
+		private, err := keybundle.OwnerKey(f.key.OwnerSeed)
+		require.NoError(t, err)
+		f.owner = &fakeSandboxOwner{owner: private.Public(), reply: func(r ownerCall) any {
 			if r.Path == "/enroll" {
 				body := r.Body
 				var in struct {
@@ -338,7 +347,7 @@ func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 		config := fmt.Sprintf("containers: [{env: [{SANDBOX_OWNER_PUBLIC_KEY: %q}, {SANDBOX_INSTANCE_ID: %q}]}]", f.key.OwnerPublicKey, f.instance)
 		rows = append(rows, containerView{ID: f.id, Name: name, Repo: DefaultSandboxRepo, Status: statusRunning, ClerkUserID: "user_owner", Config: config,
 			Domain: name + ".example", ConfigName: "/tinfoil/containers/" + storageHash([]byte(config)),
-			OwnerKeyMode: "tmk", OwnerPublicKey: f.key.OwnerPublicKey, Volumes: map[string]string{"workspace": f.volume},
+			OwnerKeyMode: "tmk", Volumes: map[string]string{"workspace": f.volume},
 			NetworkPolicy: &containerNetworkPolicy{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: f.monitor, Port: 22, Alias: &containerAlias{IP: "10.254.0.1", Port: 22}}}}})
 		fixtures[f.instance] = f
 		fixtures[name] = f

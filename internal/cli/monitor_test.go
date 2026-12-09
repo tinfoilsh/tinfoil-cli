@@ -63,9 +63,6 @@ type monitorTestVerifier struct{ host ssh.PublicKey }
 func (v monitorTestVerifier) MonitorHost(string, verify.Pin) (ssh.PublicKey, error) {
 	return v.host, nil
 }
-func (v monitorTestVerifier) DirectEvidence(context.Context, string, verify.Pin) (connection.Evidence, error) {
-	panic("unexpected sandbox verification")
-}
 func (v monitorTestVerifier) RelayEvidence(verify.Pin, []byte, []byte) (connection.Evidence, error) {
 	panic("unexpected sandbox verification")
 }
@@ -115,7 +112,7 @@ func TestMonitorPanelAndNativeTransportAgainstRealMonitor(t *testing.T) {
 	number, err := strconv.Atoi(port)
 	require.NoError(t, err)
 	scope := owner.Scope{ControlplaneURL: "https://cp.example", UserID: "user_owner"}
-	row := owner.Workload{Container: containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "monitor", Domain: host, SSHPort: number, Status: statusRunning, OwnerKeyMode: "umk", OwnerPublicKey: ed25519PublicKeyString(seed)}, Environment: map[string]string{monitorOwnerEnv: ed25519PublicKeyString(seed)}}
+	row := owner.Workload{Container: containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "monitor", Domain: host, SSHPort: number, Status: statusRunning, OwnerKeyMode: "umk"}, Environment: map[string]string{monitorOwnerEnv: ed25519PublicKeyString(seed)}}
 	service := &owner.Service{ConfigPath: filepath.Join(home, "config.json"), Home: func() (string, error) { return home, nil }, IdentityFile: identity}
 	session, err := service.ConnectMonitor(t.Context(), scope, nil, &row, true, monitorTestVerifier{host: hostSigner.PublicKey()})
 	require.NoError(t, err)
