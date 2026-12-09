@@ -186,8 +186,8 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got), json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
 		return err
 	}
-	if custom {
-		takeOwnChoices(want, got)
+	if row.Repo == defaultSandboxRepo || custom {
+		takeOwnChoices(want, got, custom)
 	}
 	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" {
 		overlayJSON(want, direct)
@@ -205,10 +205,11 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	return nil
 }
 
-// takeOwnChoices sets in want what a bunker deployed from its own config picks
-// for itself in got: its sizes, the CPU or GPU build of want's CVM version, and
-// its image. Attestation checks the CVM build and verifyRelease the image.
-func takeOwnChoices(want, got map[string]any) {
+// takeOwnChoices sets in want what a bunker picks for itself in got: its sizes
+// and the CPU or GPU build of want's CVM version, and, when deployed from its
+// own config, its image and extra volumes. Attestation checks the CVM build and
+// verifyRelease the image.
+func takeOwnChoices(want, got map[string]any, custom bool) {
 	build, _ := got["cvm-version"].(string)
 	release, _ := want["cvm-version"].(string)
 	built, _, _ := strings.Cut(build, "@")
@@ -226,10 +227,13 @@ func takeOwnChoices(want, got map[string]any) {
 	if len(wanted) == 1 && len(running) == 1 {
 		container, _ := wanted[0].(map[string]any)
 		deployed, _ := running[0].(map[string]any)
-		container["image"] = deployed["image"]
 		if want["gpus"] != nil {
 			overlayJSON(container, customGPUContainer)
 		}
+		if !custom {
+			return
+		}
+		container["image"] = deployed["image"]
 		volumes, _ := want["volumes"].([]any)
 		mounts, _ := container["persistent_volumes"].([]any)
 		added, _ := got["volumes"].([]any)

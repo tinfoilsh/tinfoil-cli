@@ -193,7 +193,7 @@ func TestJSONReleaseConfigIsComparedByValue(t *testing.T) {
 		{"changed literal", releaseChange{`{"PORT":"8080"}`, `{"PORT":"8081"}`}, "differs"},
 		{"changed decimal", releaseChange{`"cpus":"1.5"`, `"cpus":"2.5"`}, "differs"},
 		{"changed duration", releaseChange{`"drain_timeout":"5m"`, `"drain_timeout":"6m"`}, "differs"},
-		{"changed integer", releaseChange{`"memory":8192`, `"memory":8193`}, "differs"},
+		{"changed integer", releaseChange{`"upstream-port":8080`, `"upstream-port":8081`}, "differs"},
 		{"integer as text", releaseChange{`"memory":8192`, `"memory":"8192"`}, "differs"},
 		{"added member", releaseChange{`"memory":8192`, `"gpus":1,"memory":8192`}, "differs"},
 		{"removed member", releaseChange{`"drain_timeout":"5m",`, ``}, "differs"},

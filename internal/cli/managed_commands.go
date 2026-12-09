@@ -200,7 +200,7 @@ func newMonitorDeleteCmd(newScope scopeClientFactory) *cobra.Command {
 
 func newManagedCreateCmd(pollingOpts *pollingOptions, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, waitOpts *waitOptions, kind string) *cobra.Command {
 	var tag, publicKey, monitor, workspace string
-	var workspaceSize, cpus, memoryGB int
+	var workspaceSize, cpus, memoryGB, gpus int
 	var noPerimeter bool
 	cmd := &cobra.Command{
 		Use: "create NAME", Short: "Create a confidential " + kind + " and follow its deployment", Args: cobra.ExactArgs(1),
@@ -258,6 +258,9 @@ with those, storage keys are created on first open and kept only on that machine
 				if cmd.Flags().Changed("memory") {
 					body["memory_mb"] = memoryGB * mbPerGB
 				}
+				if cmd.Flags().Changed("gpus") {
+					body["gpus"] = gpus
+				}
 			} else {
 				body["object_storage"] = map[string]any{}
 			}
@@ -286,8 +289,9 @@ with those, storage keys are created on first open and kept only on that machine
 		cmd.MarkFlagsMutuallyExclusive("perimeter", "no-perimeter")
 		cmd.Flags().StringVar(&workspace, "workspace", "", "Reuse an unattached workspace volume by name or ID")
 		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
-		cmd.Flags().IntVar(&cpus, "cpus", 0, "vCPUs, from the sizes Tinfoil allows (default: the release's)")
-		cmd.Flags().IntVar(&memoryGB, "memory", 0, "Memory in GB, from the sizes Tinfoil allows (default: the release's)")
+		cmd.Flags().IntVar(&cpus, "cpus", 0, "vCPUs, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&memoryGB, "memory", 0, "Memory in GB, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&gpus, "gpus", 0, "GPUs, from the counts Tinfoil allows your organization (default: none)")
 	}
 	return cmd
 }
