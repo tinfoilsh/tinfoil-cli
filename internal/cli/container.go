@@ -487,6 +487,9 @@ func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authentica
 update has downtime. Every update shows its plan and asks you to confirm it;
 pass --yes to skip the prompt, or --dry-run to see the plan only.
 
+A multi-GPU container can avoid that downtime: with --blue-green its new
+version starts next to it when its host has that many GPUs free.
+
 With --host the container moves to another host without downtime and nothing
 else changes. Containers that update with downtime cannot move this way: stop
 them, then run "tinfoil container deploy --host".
@@ -508,6 +511,7 @@ A container launched from a local config takes its new config from --config.`,
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
+	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateBlueGreen, "blue-green", false, "Start the new version of a multi-GPU container next to it instead of replacing it; its host needs that many free GPUs")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan without prompting")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateDryRun, "dry-run", false, "Show the update plan and stop without changing anything")
 	return containerUpdateCmd
@@ -1198,6 +1202,9 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 		body["hold"] = hold
 	} else if cmd.Annotations[managedKindAnnotation] != "" {
 		body["hold"] = false
+	}
+	if containerUpdateOpts.updateBlueGreen {
+		body["update_strategy"] = updateStrategyBlueGreen
 	}
 
 	client, err := newClient(commandStreams(cmd))

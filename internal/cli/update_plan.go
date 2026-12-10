@@ -103,8 +103,11 @@ func planContainerUpdate(client *cpClient, id string, body map[string]any) (upda
 	if host, moving := body["host_name"].(string); moving && plan.TargetHostName != host {
 		return updateReview{}, fmt.Errorf("the update plan does not move the container to %s; no update was sent", host)
 	}
-	// A controlplane that predates config updates would restart the config the
-	// container already runs.
+	// A controlplane that predates these requests would replace the container
+	// or restart the config it already runs.
+	if body["update_strategy"] == updateStrategyBlueGreen && plan.UpdateStrategy != updateStrategyBlueGreen {
+		return updateReview{}, fmt.Errorf("the update plan replaces the container instead of starting its new version next to it; no update was sent")
+	}
 	if config, sent := body["config"].([]byte); sent && plan.Target.ConfigDigest != storageHash(config) {
 		return updateReview{}, fmt.Errorf("the update plan does not run the given config; no update was sent")
 	}

@@ -534,3 +534,53 @@ func TestUpdateDryRunShowsThePlanWithoutUpdating(t *testing.T) {
 		})
 	}
 }
+
+// A controlplane that does not know the request would plan a replacement, and
+// --yes would then confirm its downtime.
+func TestUpdateBlueGreenRefusesAPlanThatReplaces(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		planned     string
+		wantErr     string
+		wantUpdates int
+	}{
+		{name: "plan starts the new version next to it", planned: updateStrategyBlueGreen, wantUpdates: 1},
+		{name: "plan replaces it", planned: updateStrategyReplace, wantErr: "replaces the container instead of starting its new version next to it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commandState := newCommandFixture()
+			var updates []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","gpus":4,"update_strategy":"replace"}`)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					writeTestUpdatePlan(t, w, r, testContainerID, "", tt.planned)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/update"):
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					updates = append(updates, body)
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","gpus":4,"update_deployment_id":"candidate","update_status":"deploying","update_type":"blue_green"}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+			_, err := captureTestStdout(func() error {
+				return executeLifecycleCLI(commandState, t, "container", "update", testContainerID, "--tag", "v2", "--blue-green", "--yes", "--no-wait")
+			})
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("error = %v, want %q", err, tt.wantErr)
+			}
+			if len(updates) != tt.wantUpdates {
+				t.Fatalf("updates = %d, want %d", len(updates), tt.wantUpdates)
+			}
+			if tt.wantUpdates == 1 && updates[0]["update_strategy"] != updateStrategyBlueGreen {
+				t.Fatalf("update sent %v, want the blue_green strategy", updates[0])
+			}
+		})
+	}
+}

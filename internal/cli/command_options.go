@@ -82,6 +82,7 @@ type containerMetricsOptions struct {
 }
 
 type containerUpdateOptions struct {
+	updateBlueGreen         bool
 	updateCustomDomain      string
 	updateDebug             string
 	updateDryRun            bool
