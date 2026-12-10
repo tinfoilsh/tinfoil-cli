@@ -218,11 +218,16 @@ func newVolumeAttachCommand(newClient authenticatedClientFactory, volumeAttachOp
 			if err != nil {
 				return err
 			}
-			v, err := resolveVolumeOfKind(list.Volumes, args[0], c.Repo == defaultSandboxRepo)
+			slot, err := declaredSlot(c, volumeAttachOpts.volumeAttachAs, "--as")
 			if err != nil {
 				return err
 			}
-			slot, err := declaredSlot(c, volumeAttachOpts.volumeAttachAs, "--as")
+			sandbox := c.Repo == defaultSandboxRepo
+			v, err := resolveVolumeOfKind(list.Volumes, args[0], sandbox)
+			// A bunker's other mounts, such as an older volume to copy from, take any volume.
+			if err != nil && sandbox && slot != sandboxWorkspaceSlot {
+				v, err = resolveVolume(list.Volumes, args[0])
+			}
 			if err != nil {
 				return err
 			}
