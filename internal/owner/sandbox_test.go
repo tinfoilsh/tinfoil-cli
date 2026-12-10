@@ -135,9 +135,7 @@ func TestSandboxEnrollDecidesFromMonitorIdentityAndSandboxStatus(t *testing.T) {
 			var monitorCalls []string
 			m := &monitorSession{dir: t.TempDir(), hostKey: monitorHost, keys: &resourceKeys{}}
 			if test.monitorKnows {
-				m.view.Config.Identities = map[string]struct {
-					Key string `json:"key"`
-				}{"work": {Key: agent}}
+				m.view.Config.Identities = map[string]perimeterIdentity{"work": {Key: agent}}
 			}
 			m.request = func(method, path string, input, out any) error {
 				data, _ := json.Marshal(input)
@@ -412,13 +410,9 @@ func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 	device, err := ensureSSHIdentity(filepath.Join(m.dir, MonitorDeviceKeyName), nil)
 	require.NoError(t, err)
 	m.address = testSandboxRoutes(t, monitorSigner, device.PublicKey(), routes)
-	m.view.Config.Identities = map[string]struct {
-		Key string `json:"key"`
-	}{}
+	m.view.Config.Identities = map[string]perimeterIdentity{}
 	for _, name := range []string{"a", "b", "nokeys", "unbound", "wrongbinding", "rebooted", "elsewhere"} {
-		m.view.Config.Identities[name] = struct {
-			Key string `json:"key"`
-		}{monitorIdentity(fixtures[name].key.MonitorIdentitySeed)}
+		m.view.Config.Identities[name] = perimeterIdentity{Key: monitorIdentity(fixtures[name].key.MonitorIdentitySeed)}
 	}
 	m.request = func(method, path string, input, out any) error {
 		raw, _ := json.Marshal(input)
