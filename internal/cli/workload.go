@@ -158,15 +158,13 @@ func renderedRelease(template []byte, row containerView, custom bool) error {
 	if err == nil && isJSONConfig([]byte(row.Config)) {
 		return renderedJSONRelease(template, row, env, custom)
 	}
-	var want, got, direct, certProxy yaml.Node
-	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got), yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+	var want, got yaml.Node
+	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got)); err != nil {
 		return err
 	}
-	if row.Repo == defaultSandboxRepo && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
-		overlay(want.Content[0], direct.Content[0])
-		// Bunkers created before the owner relay still carry cert-proxy.
-		if !rendered(&want, &got, "") {
-			overlay(want.Content[0], certProxy.Content[0])
+	if row.Repo == defaultSandboxRepo {
+		if err := bunkerTemplate(&want, &got, env); err != nil {
+			return err
 		}
 	}
 	if !rendered(&want, &got, "") {
@@ -182,18 +180,13 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	if err != nil {
 		return fmt.Errorf("translating the release template: %w", err)
 	}
-	var want, got, direct, certProxy map[string]any
-	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got), json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+	var want, got map[string]any
+	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got)); err != nil {
 		return err
 	}
-	if custom {
-		takeOwnChoices(want, got)
-	}
-	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" {
-		overlayJSON(want, direct)
-		// Bunkers created before the owner relay still carry cert-proxy.
-		if !renderedJSON(want, got, "") {
-			overlayJSON(want, certProxy)
+	if row.Repo == defaultSandboxRepo || custom {
+		if err := bunkerJSONTemplate(want, got, env, custom); err != nil {
+			return err
 		}
 	}
 	if !renderedJSON(want, got, "") {
@@ -205,10 +198,46 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	return nil
 }
 
-// takeOwnChoices sets in want what a bunker deployed from its own config picks
-// for itself in got: its sizes, the CPU or GPU build of want's CVM version, and
-// its image. Attestation checks the CVM build and verifyRelease the image.
-func takeOwnChoices(want, got map[string]any) {
+// bunkerTemplate sets in want how a bunker's YAML config may differ from its
+// release template.
+func bunkerTemplate(want, got *yaml.Node, env map[string]string) error {
+	var direct, certProxy yaml.Node
+	if err := errors.Join(yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+		return err
+	}
+	if env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
+		overlay(want.Content[0], direct.Content[0])
+		// Bunkers created before the owner relay still carry cert-proxy.
+		if !rendered(want, got, "") {
+			overlay(want.Content[0], certProxy.Content[0])
+		}
+	}
+	return nil
+}
+
+// bunkerJSONTemplate is bunkerTemplate for a JSON config, where a bunker also
+// picks its own choices.
+func bunkerJSONTemplate(want, got map[string]any, env map[string]string, custom bool) error {
+	var direct, certProxy map[string]any
+	if err := errors.Join(json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+		return err
+	}
+	takeOwnChoices(want, got, custom)
+	if env["NO_MONITOR"] == "1" {
+		overlayJSON(want, direct)
+		// Bunkers created before the owner relay still carry cert-proxy.
+		if !renderedJSON(want, got, "") {
+			overlayJSON(want, certProxy)
+		}
+	}
+	return nil
+}
+
+// takeOwnChoices sets in want what a bunker picks for itself in got: its sizes
+// and the CPU or GPU build of want's CVM version, and, when deployed from its
+// own config, its image and extra volumes. Attestation checks the CVM build and
+// verifyRelease the image.
+func takeOwnChoices(want, got map[string]any, custom bool) {
 	build, _ := got["cvm-version"].(string)
 	release, _ := want["cvm-version"].(string)
 	built, _, _ := strings.Cut(build, "@")
@@ -226,10 +255,13 @@ func takeOwnChoices(want, got map[string]any) {
 	if len(wanted) == 1 && len(running) == 1 {
 		container, _ := wanted[0].(map[string]any)
 		deployed, _ := running[0].(map[string]any)
-		container["image"] = deployed["image"]
 		if want["gpus"] != nil {
 			overlayJSON(container, customGPUContainer)
 		}
+		if !custom {
+			return
+		}
+		container["image"] = deployed["image"]
 		volumes, _ := want["volumes"].([]any)
 		mounts, _ := container["persistent_volumes"].([]any)
 		added, _ := got["volumes"].([]any)
