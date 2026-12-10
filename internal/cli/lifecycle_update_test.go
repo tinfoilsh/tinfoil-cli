@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -381,7 +382,7 @@ func TestKnownReplaceConfirmationDoesNotRetryAgain(t *testing.T) {
 	}
 }
 
-func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
+func TestUpdateHostMovesRunningContainer(t *testing.T) {
 	// A move is an update candidate like any other, so it is followed until
 	// the candidate takes over rather than reported as finished at once.
 	moveInFlight := `{"id":"` + testContainerID + `","name":"app","status":"running","current_tag":"v1","tinfoild_deployment_id":"old","host_name":"host-a",` +
@@ -409,13 +410,15 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 		name        string
 		host        string
 		withTag     bool
+		withDebug   bool
 		planLacks   bool
 		wantErr     string
 		wantPlans   int
 		wantUpdates int
 	}{
 		{name: "moves with nothing but the host", host: "host-b", wantPlans: 2, wantUpdates: 1},
-		{name: "refuses another change in the same command", host: "host-b", withTag: true, wantErr: "cannot be combined with --tag"},
+		{name: "takes a new version along", host: "host-b", withTag: true, wantPlans: 2, wantUpdates: 1},
+		{name: "refuses a change of domain in the same command", host: "host-b", withDebug: true, wantErr: "cannot be combined with --debug"},
 		{name: "refuses the host it is already on", host: "host-a", wantErr: "already on host host-a"},
 		{name: "refuses a plan that does not move it", host: "host-b", planLacks: true, wantErr: "does not move the container to host-b", wantPlans: 1},
 	} {
@@ -450,9 +453,15 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 			commandState.outputOpts.outputFormat = "table"
 			commandState.containerUpdateOpts.updateHost = tt.host
 			commandState.containerUpdateCmd.Flags().Lookup("host").Changed = true
+			wantSent := map[string]any{"host_name": "host-b"}
 			if tt.withTag {
 				commandState.containerUpdateOpts.updateTag = "v2"
 				commandState.containerUpdateCmd.Flags().Lookup("tag").Changed = true
+				wantSent["tag"] = "v2"
+			}
+			if tt.withDebug {
+				commandState.containerUpdateOpts.updateDebug = "true"
+				commandState.containerUpdateCmd.Flags().Lookup("debug").Changed = true
 			}
 			var stdout []byte
 			_, err := captureTestStderr(func() error {
@@ -469,8 +478,8 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 				t.Fatalf("plans/updates = %d/%d, want %d/%d", plans, len(updates), tt.wantPlans, tt.wantUpdates)
 			}
 			if tt.wantUpdates == 1 {
-				if len(updates[0]) != 1 || updates[0]["host_name"] != "host-b" {
-					t.Fatalf("move sent %v, want only the host", updates[0])
+				if !maps.Equal(updates[0], wantSent) {
+					t.Fatalf("move sent %v, want %v", updates[0], wantSent)
 				}
 				if !strings.Contains(string(stdout), "Moving to:    host-b (") {
 					t.Fatalf("output does not show the move: %s", stdout)

@@ -488,11 +488,13 @@ update has downtime. Every update shows its plan and asks you to confirm it;
 pass --yes to skip the prompt, or --dry-run to see the plan only.
 
 A multi-GPU container can avoid that downtime: with --blue-green its new
-version starts next to it when its host has that many GPUs free.
+version starts next to it when its host has that many GPUs free, and with
+--host it starts on another host.
 
-With --host the container moves to another host without downtime and nothing
-else changes. Containers that update with downtime cannot move this way: stop
-them, then run "tinfoil container deploy --host".
+With --host the container moves to another host without downtime, taking the
+new version along when the command names one. Containers with persistent
+volumes cannot move this way: stop them, then run "tinfoil container deploy
+--host".
 
 A container launched from a local config takes its new config from --config.`,
 		Args: cobra.ExactArgs(1),
@@ -510,7 +512,7 @@ A container launched from a local config takes its new config from --config.`,
 	containerUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
-	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with --debug, --hold or --custom-domain (see 'tinfoil container hosts')")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateBlueGreen, "blue-green", false, "Start the new version of a multi-GPU container next to it instead of replacing it; its host needs that many free GPUs")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan without prompting")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateDryRun, "dry-run", false, "Show the update plan and stop without changing anything")
@@ -805,8 +807,9 @@ func parseKeyValues(in []string) (map[string]string, error) {
 }
 
 // moveExclusiveFlags are the update flags a host move cannot be combined
-// with: the controlplane accepts a move only as the sole change.
-var moveExclusiveFlags = []string{"tag", "variable", "secret", "ssh-key", "debug", "hold", "mark-latest", "custom-domain"}
+// with: the controlplane moves a container on the domain it has and puts its
+// candidate straight into service.
+var moveExclusiveFlags = []string{"debug", "hold", "custom-domain"}
 
 // buildLifecycleBody assembles the request body shared by /deploy and
 // /update. Only fields whose flag was set on the command line are included
@@ -1190,7 +1193,7 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 		}
 		for _, name := range moveExclusiveFlags {
 			if cmd.Flags().Changed(name) {
-				return fmt.Errorf("--host moves the container on its own and cannot be combined with --%s; move it first, then update it", name)
+				return fmt.Errorf("--host cannot be combined with --%s; move the container first, then update it", name)
 			}
 		}
 	}

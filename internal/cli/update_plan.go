@@ -263,7 +263,7 @@ func renderUpdatePlan(out io.Writer, plan updatePlan) {
 	fmt.Fprintf(out, "  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
 	fmt.Fprintf(out, "  Strategy: %s; downtime: %t\n  Hold: %t (source: %s; available: %t)\n  Volume data: %s\n", plan.UpdateStrategy, plan.DowntimeRequired, plan.Hold, plan.HoldSource, plan.HoldAvailable, plan.VolumeData)
 	if plan.TargetHostName != "" {
-		fmt.Fprintf(out, "  Host: moves to %s; nothing else changes\n", plan.TargetHostName)
+		fmt.Fprintf(out, "  Host: moves to %s\n", plan.TargetHostName)
 	}
 	if plan.SecretDelivery != nil && plan.SecretDelivery.Mode == secretDeliveryPrivateKeyserver {
 		fmt.Fprintln(out, "  Uses current settings, not a historical snapshot; private secret values are fetched by the guest and are not displayed.")
