@@ -431,15 +431,7 @@ func (b *terminalBrowser) open(launch string) error {
 		b.location <- ""
 		return nil
 	}
-	u, err = url.Parse(launch)
-	require.NoError(b.t, err)
-	fragment, err := url.ParseQuery(u.Fragment)
-	require.NoError(b.t, err)
-	public, err := keybundle.DecodeBase64URL(fragment.Get("hpke_pubkey"), 32)
-	require.NoError(b.t, err)
-	var expires int64
-	fmt.Sscan(fragment.Get("expires"), &expires)
-	request := keybundle.SyncRequest{HPKEPublicKey: public, Request: fragment.Get("request"), UserID: fragment.Get("user"), Account: fragment.Get("account"), Expires: expires}
+	request := launchedRequest(b.t, launch)
 	targets, err := service.settings.syncTargets()
 	require.NoError(b.t, err)
 	require.Equal(b.t, launch, keybundle.LaunchURL(request, targets), "key sync has no OAuth fields or destination overrides")
@@ -452,18 +444,7 @@ func (b *terminalBrowser) open(launch string) error {
 	if b.onSync != nil && !b.onSync(request) {
 		return nil
 	}
-	plain, err := keybundle.Marshal(b.envelope(request))
-	require.NoError(b.t, err)
-	key, err := ecdh.X25519().NewPublicKey(public)
-	require.NoError(b.t, err)
-	recipient, err := hpke.NewDHKEMPublicKey(key)
-	require.NoError(b.t, err)
-	const envelopeLabel = "tinfoil-cli-key-sync-envelope-v1\x00"
-	digest := sha256.Sum256(keybundle.CanonicalRequest(request, targets))
-	info := append([]byte(envelopeLabel), digest[:]...)
-	sealed, err := hpke.Seal(recipient, hpke.HKDFSHA256(), hpke.AES256GCM(), info, plain)
-	require.NoError(b.t, err)
-	payload := base64.RawURLEncoding.EncodeToString(sealed)
+	payload := sealKeySync(b.t, request, targets, b.envelope(request))
 	target = keySyncCallback + "?payload=" + payload
 	if b.probe != nil {
 		b.probe(payload)
@@ -474,6 +455,34 @@ func (b *terminalBrowser) open(launch string) error {
 	resp.Body.Close()
 	b.location <- resp.Header.Get("Location")
 	return nil
+}
+
+func launchedRequest(t *testing.T, launch string) keybundle.SyncRequest {
+	u, err := url.Parse(launch)
+	require.NoError(t, err)
+	fragment, err := url.ParseQuery(u.Fragment)
+	require.NoError(t, err)
+	public, err := keybundle.DecodeBase64URL(fragment.Get("hpke_pubkey"), 32)
+	require.NoError(t, err)
+	var expires int64
+	fmt.Sscan(fragment.Get("expires"), &expires)
+	return keybundle.SyncRequest{HPKEPublicKey: public, Request: fragment.Get("request"), UserID: fragment.Get("user"), Account: fragment.Get("account"),
+		Expires: expires, Perimeter: fragment.Get("perimeter")}
+}
+
+func sealKeySync(t *testing.T, request keybundle.SyncRequest, targets keybundle.SyncTargets, envelope keybundle.SyncEnvelope) string {
+	plain, err := keybundle.Marshal(envelope)
+	require.NoError(t, err)
+	key, err := ecdh.X25519().NewPublicKey(request.HPKEPublicKey)
+	require.NoError(t, err)
+	recipient, err := hpke.NewDHKEMPublicKey(key)
+	require.NoError(t, err)
+	const envelopeLabel = "tinfoil-cli-key-sync-envelope-v1\x00"
+	digest := sha256.Sum256(keybundle.CanonicalRequest(request, targets))
+	info := append([]byte(envelopeLabel), digest[:]...)
+	sealed, err := hpke.Seal(recipient, hpke.HKDFSHA256(), hpke.AES256GCM(), info, plain)
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(sealed)
 }
 
 func callbackStatus(t *testing.T, target, query, host string) int {
