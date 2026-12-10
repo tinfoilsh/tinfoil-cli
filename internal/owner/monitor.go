@@ -31,8 +31,6 @@ const (
 	monitorRequestTimeout = time.Minute
 )
 
-var errMonitorLocked = errors.New("the Perimeter is locked")
-
 type Monitor struct {
 	service *Service
 	client  *ssh.Client
@@ -45,16 +43,13 @@ type Monitor struct {
 	keys    *resourceKeys
 }
 
-type perimeterIdentity struct {
-	Key    string `json:"key"`
-	Unlock bool   `json:"unlock"`
-}
-
 type monitorView struct {
 	Generation uint64 `json:"generation"`
 	HostKey    string `json:"host_key"`
 	Config     struct {
-		Identities map[string]perimeterIdentity `json:"identities"`
+		Identities map[string]struct {
+			Key string `json:"key"`
+		} `json:"identities"`
 	} `json:"config"`
 }
 
@@ -127,8 +122,10 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 }
 
 func (m *Monitor) open(ctx context.Context, name, owner string, binding mkBinding, restoreDevice bool) error {
+	// Only the owner learns whether the Perimeter has saved state, and a member's unlock key is already in its bundle.
 	if m.keys.member {
-		return m.join(name)
+		m.service.notify(MonitorUnlocking, name)
+		return m.unlock(false)
 	}
 	var health struct {
 		State string `json:"state"`
@@ -185,49 +182,6 @@ func (m *Monitor) unlock(restoreDevice bool) error {
 	if err := m.request(http.MethodPost, "/unlock", input, &view); err != nil {
 		return err
 	}
-	if m.keys.member {
-		return m.read()
-	}
-	return m.accept(view)
-}
-
-// A member unlocks a locked Perimeter only if the owner made it an admin, and enrolls its unlock key once.
-func (m *Monitor) join(name string) error {
-	err := m.read()
-	if errors.Is(err, errMonitorLocked) {
-		m.service.notify(MonitorUnlocking, name)
-		err = m.unlock(false)
-	}
-	if err != nil || !m.mayUnlock() {
-		return err
-	}
-	var enrolled bool
-	if err := m.request(http.MethodGet, "/unlock", nil, &enrolled); err != nil || enrolled {
-		return err
-	}
-	return m.request(http.MethodPost, "/unlock", map[string][]byte{"storage_key": m.keys.storageKey}, nil)
-}
-
-func (m *Monitor) read() error {
-	var view monitorView
-	if err := m.request(http.MethodGet, "/", nil, &view); err != nil {
-		return err
-	}
-	return m.accept(view)
-}
-
-func (m *Monitor) mayUnlock() bool {
-	own := m.keys.signer.PublicKey().Marshal()
-	for _, identity := range m.view.Config.Identities {
-		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(identity.Key))
-		if err == nil && identity.Unlock && bytes.Equal(key.Marshal(), own) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Monitor) accept(view monitorView) error {
 	reported, _, _, _, err := ssh.ParseAuthorizedKey([]byte(view.HostKey))
 	if err != nil || !bytes.Equal(reported.Marshal(), m.hostKey.Marshal()) {
 		return errors.New("Perimeter reports a host key other than its attested one")
@@ -341,9 +295,6 @@ func monitorOwnerRequest(client *ssh.Client, dir, method, path string, input, ou
 	}
 	if len(reply) > maxMonitorReplyBytes {
 		return errors.New("Perimeter response is too large")
-	}
-	if resp.StatusCode == http.StatusLocked {
-		return errMonitorLocked
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Perimeter: %s: %s", resp.Status, controlplane.ErrorMessage(reply))
