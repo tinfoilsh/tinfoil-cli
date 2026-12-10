@@ -51,7 +51,7 @@ func newContainerCommand(pollingOpts *pollingOptions, newClient authenticatedCli
 	containerCmd.AddCommand(newContainerDeleteCommand(newClient, &containerDeleteOptions{}))
 	containerCmd.AddCommand(newContainerDeployCommand(pollingOpts, newClient, &containerDeployOptions{}, outputOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerStopCommand(newClient, outputOpts))
-	containerCmd.AddCommand(newContainerUpdateCommand(pollingOpts, newClient, &containerUpdateOptions{}, outputOpts, &waitOptions{}))
+	containerCmd.AddCommand(newContainerUpdateCommand(pollingOpts, newClient, &containerUpdateOptions{}, outputOpts, rootOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerPromoteCommand(pollingOpts, newClient, outputOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerCancelCommand(newClient, &containerCancelOptions{}))
 	containerCmd.AddCommand(newContainerMetricsCommand(newClient, &containerMetricsOptions{}))
@@ -479,7 +479,7 @@ func newContainerStopCommand(newClient authenticatedClientFactory, outputOpts *o
 	return containerStopCmd
 }
 
-func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, waitOpts *waitOptions) *cobra.Command {
+func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, rootOpts *rootOptions, waitOpts *waitOptions) *cobra.Command {
 	containerUpdateCmd := &cobra.Command{
 		Use:   "update [id|name]",
 		Short: "Update a running container to a new tag or configuration",
@@ -489,10 +489,12 @@ pass --yes to skip the prompt, or --dry-run to see the plan only.
 
 With --host the container moves to another host without downtime and nothing
 else changes. Containers that update with downtime cannot move this way: stop
-them, then run "tinfoil container deploy --host".`,
+them, then run "tinfoil container deploy --host".
+
+A container launched from a local config takes its new config from --config.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runContainerUpdate(pollingOpts, newClient, containerUpdateOpts, outputOpts, waitOpts, cmd, args)
+			return runContainerUpdate(pollingOpts, newClient, containerUpdateOpts, outputOpts, rootOpts, waitOpts, cmd, args)
 		},
 	}
 	containerUpdateCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
@@ -1169,7 +1171,7 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 	return followAndRender(pollingOpts, commandStreams(cmd), outputOpts, waitOpts, client, deployed, attached)
 }
 
-func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, waitOpts *waitOptions, cmd *cobra.Command, args []string) error {
+func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, rootOpts *rootOptions, waitOpts *waitOptions, cmd *cobra.Command, args []string) error {
 	body, err := buildLifecycleBody(cmd,
 		containerUpdateOpts.updateTag, containerUpdateOpts.updateVariables, containerUpdateOpts.updateSecrets, containerUpdateOpts.updateSSHKeys,
 		containerUpdateOpts.updateDebug, containerUpdateOpts.updateMarkLatestRelease, containerUpdateOpts.updateCustomDomain, containerUpdateOpts.updateHost,
@@ -1208,6 +1210,16 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	}
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
 		return err
+	}
+	if rootOpts.localConfigFile != "" {
+		if c.Source != containerSourceLocal {
+			return fmt.Errorf("--config updates only a container launched from a local config; %s was not", c.Name)
+		}
+		config, err := readLocalConfig(rootOpts)
+		if err != nil {
+			return err
+		}
+		body["config"] = config
 	}
 	// The controlplane treats the current host as no host change, which would
 	// restart the container in place instead of moving it.

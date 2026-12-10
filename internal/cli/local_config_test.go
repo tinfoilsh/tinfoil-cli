@@ -428,3 +428,71 @@ func TestContainerConfigPrintsTheJSONConfig(t *testing.T) {
 		})
 	}
 }
+
+// A controlplane that does not know the field ignores a submitted config and
+// would restart the one the container already runs, so the plan has to name
+// the config that was sent.
+func TestUpdateLocalConfigSendsTheConfigItsPlanNames(t *testing.T) {
+	path, data, digest := localConfigFixture(t)
+	for _, tt := range []struct {
+		name        string
+		source      string
+		planned     string
+		wantErr     string
+		wantPlans   int
+		wantUpdates int
+	}{
+		{name: "plan names the config", source: containerSourceLocal, planned: digest, wantPlans: 2, wantUpdates: 1},
+		{name: "plan names no config", source: containerSourceLocal, wantErr: "does not run the given config", wantPlans: 1},
+		{name: "container from a repository", source: containerSourceGitHub, wantErr: "only a container launched from a local config"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commandState := newCommandFixture()
+			plans := 0
+			var updates []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","update_strategy":"blue_green"}`)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					plans++
+					var plan updatePlan
+					if !assert.NoError(t, json.Unmarshal([]byte(updatePlanFixture), &plan)) {
+						return
+					}
+					plan.InstanceID, plan.Current.Tag, plan.Target.Tag = testContainerID, "", ""
+					plan.Current.ConfigDigest, plan.Target.ConfigDigest = registryConfigDigest, tt.planned
+					assert.NoError(t, json.NewEncoder(w).Encode(plan))
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/update"):
+					var body map[string]any
+					if assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+						updates = append(updates, body)
+					}
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","source":"local","status":"running","update_deployment_id":"candidate","update_status":"deploying","update_type":"blue_green"}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+			commandState.outputOpts.outputFormat = "table"
+			review, err := captureTestStderr(func() error {
+				_, err := captureTestStdout(func() error {
+					return executeLifecycleCLI(commandState, t, "container", "update", testContainerID, "--config", path, "--yes", "--no-wait")
+				})
+				return err
+			})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				require.Contains(t, string(review), "Config: sha256:"+registryConfigDigest+" -> sha256:"+digest)
+			}
+			require.Equal(t, tt.wantPlans, plans)
+			require.Len(t, updates, tt.wantUpdates)
+			if tt.wantUpdates == 1 {
+				require.Equal(t, map[string]any{"config": base64.StdEncoding.EncodeToString(data)}, updates[0])
+			}
+		})
+	}
+}

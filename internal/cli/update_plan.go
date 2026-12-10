@@ -16,10 +16,13 @@ const (
 )
 
 type plannedResources struct {
-	Tag      string `json:"tag"`
-	CPUs     int    `json:"cpus"`
-	MemoryMB *int   `json:"memory_mb"`
-	GPUs     int    `json:"gpus"`
+	Tag string `json:"tag"`
+	// ConfigDigest is set for an instance launched from a config instead of a
+	// repository tag.
+	ConfigDigest string `json:"config_digest,omitempty"`
+	CPUs         int    `json:"cpus"`
+	MemoryMB     *int   `json:"memory_mb"`
+	GPUs         int    `json:"gpus"`
 }
 
 type plannedNameChanges struct {
@@ -74,7 +77,7 @@ type projectUpdatePlan struct {
 }
 
 func (plan updatePlan) validate(id string) error {
-	if !plan.ReadOnly || plan.InstanceID != id || plan.Target.Tag == "" ||
+	if !plan.ReadOnly || plan.InstanceID != id || plan.Target.Tag == "" && plan.Target.ConfigDigest == "" ||
 		(plan.UpdateStrategy != updateStrategyBlueGreen && plan.UpdateStrategy != updateStrategyReplace) ||
 		(plan.HoldSource != "project" && plan.HoldSource != "request") ||
 		plan.DowntimeRequired != (plan.UpdateStrategy == updateStrategyReplace) {
@@ -99,6 +102,11 @@ func planContainerUpdate(client *cpClient, id string, body map[string]any) (upda
 	// A controlplane that predates moves would plan an in-place update.
 	if host, moving := body["host_name"].(string); moving && plan.TargetHostName != host {
 		return updateReview{}, fmt.Errorf("the update plan does not move the container to %s; no update was sent", host)
+	}
+	// A controlplane that predates config updates would restart the config the
+	// container already runs.
+	if config, sent := body["config"].([]byte); sent && plan.Target.ConfigDigest != storageHash(config) {
+		return updateReview{}, fmt.Errorf("the update plan does not run the given config; no update was sent")
 	}
 	if err := plan.validate(id); err != nil {
 		return updateReview{}, err
@@ -243,7 +251,13 @@ func sortedPlanNames(names []string) []string {
 
 func renderUpdatePlan(out io.Writer, plan updatePlan) {
 	fmt.Fprintf(out, "Update plan: %s (%s)\n", plan.Name, plan.InstanceID)
-	fmt.Fprintf(out, "  Tag: %s -> %s\n  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.Tag, plan.Target.Tag, plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
+	if plan.Target.Tag != "" {
+		fmt.Fprintf(out, "  Tag: %s -> %s\n", plan.Current.Tag, plan.Target.Tag)
+	}
+	if plan.Target.ConfigDigest != "" {
+		fmt.Fprintf(out, "  Config: sha256:%s -> sha256:%s\n", plan.Current.ConfigDigest, plan.Target.ConfigDigest)
+	}
+	fmt.Fprintf(out, "  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
 	fmt.Fprintf(out, "  Strategy: %s; downtime: %t\n  Hold: %t (source: %s; available: %t)\n  Volume data: %s\n", plan.UpdateStrategy, plan.DowntimeRequired, plan.Hold, plan.HoldSource, plan.HoldAvailable, plan.VolumeData)
 	if plan.TargetHostName != "" {
 		fmt.Fprintf(out, "  Host: moves to %s; nothing else changes\n", plan.TargetHostName)

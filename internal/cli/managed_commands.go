@@ -21,21 +21,21 @@ import (
 
 const managedKindAnnotation = "managed-kind"
 
-func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, group *cobra.Command) {
+func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, rootOpts *rootOptions, group *cobra.Command) {
 	if group.Name() == "perimeter" {
-		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, "perimeter", "start")
+		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, "perimeter", "start")
 		start.Short = "Start a stopped or failed Perimeter"
 		group.AddCommand(start, newMonitorStopCmd(newScope, outputOpts), newMonitorDeleteCmd(newScope))
 	}
 	group.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	group.PersistentFlags().StringVar(&identityOpts.attestSSHIdentity, "identity", "", "Owner SSH identity file")
-	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "update")
+	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "update")
 	update.Long = "Review and apply a release update, switching traffic automatically. The shared update plan and downtime confirmation still apply, including with --no-wait."
-	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "metrics")
+	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "metrics")
 	group.AddCommand(update, metrics, newManagedCreateCmd(pollingOpts, newScope, identityOpts, outputOpts, &waitOptions{}, group.Name()))
 }
 
-func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, kind, name string) *cobra.Command {
+func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, rootOpts *rootOptions, kind, name string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: name + " [id|name]", Args: cobra.ExactArgs(1),
 		Annotations: map[string]string{managedKindAnnotation: kind},
@@ -52,7 +52,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 		opts := &containerUpdateOptions{}
 		cmd.Short = "Update a running " + kind + " to a new tag or configuration"
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, wait, cmd, args)
+			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, rootOpts, wait, cmd, args)
 		}
 		cmd.Flags().StringVar(&opts.updateTag, "tag", "", "Release tag to update to")
 		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan without prompting")
