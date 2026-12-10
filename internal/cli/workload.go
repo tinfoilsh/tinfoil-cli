@@ -188,12 +188,12 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	}
 	if row.Repo == defaultSandboxRepo || custom {
 		takeOwnChoices(want, got, custom)
-	}
-	if (row.Repo == defaultSandboxRepo || custom) && env["NO_MONITOR"] == "1" {
-		overlayJSON(want, direct)
-		// Bunkers created before the owner relay still carry cert-proxy.
-		if !renderedJSON(want, got, "") {
-			overlayJSON(want, certProxy)
+		if env["NO_MONITOR"] == "1" {
+			overlayJSON(want, direct)
+			// Bunkers created before the owner relay still carry cert-proxy.
+			if !renderedJSON(want, got, "") {
+				overlayJSON(want, certProxy)
+			}
 		}
 	}
 	if !renderedJSON(want, got, "") {
