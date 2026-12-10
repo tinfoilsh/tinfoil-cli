@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ const (
 	deviceCodeGrant    = "urn:ietf:params:oauth:grant-type:device_code"
 	devicePollInterval = 5 * time.Second
 	deviceSlowDown     = 5 * time.Second
+	maxDeviceSeconds   = int64(math.MaxInt64 / time.Second)
 )
 
 func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) error {
@@ -32,15 +35,16 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) error
 		UserCode                string `json:"user_code"`
 		VerificationURI         string `json:"verification_uri"`
 		VerificationURIComplete string `json:"verification_uri_complete"`
+		ExpiresIn               int64  `json:"expires_in"`
 		Interval                int64  `json:"interval"`
 	}
 	err = json.Unmarshal(reply, &device)
 	link := cmp.Or(device.VerificationURIComplete, device.VerificationURI)
 	if err != nil || device.DeviceCode == "" || !printableASCII(device.UserCode) || !strings.HasPrefix(link, "https://") ||
-		!printableASCII(link) || device.Interval < 0 {
+		!printableASCII(link) || device.ExpiresIn <= 0 || device.ExpiresIn > maxDeviceSeconds || device.Interval < 0 || device.Interval > device.ExpiresIn {
 		return errors.New("Clerk returned an invalid device authorization response")
 	}
-	ctx, stop := context.WithTimeout(ctx, loginLifetime)
+	ctx, stop := context.WithTimeout(ctx, time.Duration(device.ExpiresIn)*time.Second)
 	defer stop()
 	if progress.Verify != nil {
 		progress.Verify(link, device.UserCode)
@@ -54,22 +58,24 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) error
 		case <-time.After(interval):
 		}
 		tokens, err := s.clerkToken(ctx, form, scopes)
-		if failure, ok := errors.AsType[*clerkError](err); ok {
-			switch failure.code {
-			case "slow_down":
-				interval += deviceSlowDown
-				continue
-			case "authorization_pending":
-				continue
+		failure, rejected := errors.AsType[*clerkError](err)
+		_, unreachable := errors.AsType[*url.Error](err)
+		switch {
+		case rejected && failure.code == "slow_down":
+			interval += deviceSlowDown
+		case rejected && (failure.code == "authorization_pending" || failure.status >= http.StatusInternalServerError), unreachable:
+		case rejected && failure.code == "access_denied":
+			return errors.New("sign-in was denied in the browser")
+		case rejected && failure.code == "expired_token":
+			return errors.New("the sign-in code expired; run `tinfoil login --device` again")
+		case err != nil:
+			return err
+		default:
+			grant, email, orgName, err := s.signIn(ctx, tokens)
+			if err == nil && progress.SignedIn != nil {
+				progress.SignedIn(cmp.Or(email, grant.UserID), cmp.Or(orgName, grant.Account))
 			}
-		}
-		if err != nil {
 			return err
 		}
-		grant, email, orgName, err := s.signIn(ctx, tokens)
-		if err == nil && progress.SignedIn != nil {
-			progress.SignedIn(cmp.Or(email, grant.UserID), cmp.Or(orgName, grant.Account))
-		}
-		return err
 	}
 }
