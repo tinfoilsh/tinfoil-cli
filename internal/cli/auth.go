@@ -278,7 +278,7 @@ func (a *accountAccess) relayKeySync(cmd *cobra.Command, ctx context.Context, se
 		return fmt.Errorf("signed in, but finding a Perimeter for key sync failed: %w", err)
 	}
 	i := slices.IndexFunc(rows, func(row containerView) bool {
-		return checkManagedKind("perimeter", row) == nil && row.Status == "running"
+		return checkManagedKind("perimeter", row) == nil && row.Status == "running" && row.Domain != ""
 	})
 	if i < 0 {
 		return errors.New("signed in, but key sync from a machine without a browser needs a running Perimeter in this account")
