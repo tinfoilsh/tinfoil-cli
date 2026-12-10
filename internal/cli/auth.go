@@ -105,6 +105,8 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 	loginCmd.Flags().Bool("sync", false, "Sync your bunker keys to this machine")
 	loginCmd.Flags().Bool("device", false, "Sign in with a code from another device, for machines without a browser")
 	loginCmd.MarkFlagsMutuallyExclusive("device", "sync")
+	loginCmd.MarkFlagsMutuallyExclusive("device", "api-key")
+	loginCmd.MarkFlagsMutuallyExclusive("device", "url")
 	return loginCmd
 }
 
