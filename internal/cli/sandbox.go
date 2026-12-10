@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -31,21 +30,6 @@ const (
 	// sandboxWorkspaceSlot is the volume mount that holds a sandbox's workspace.
 	sandboxWorkspaceSlot = owner.SandboxWorkspaceSlot
 )
-
-// sandboxWorkspaceSizesGB are the workspace volume sizes Controlplane accepts,
-// in decimal gigabytes.
-var sandboxWorkspaceSizesGB = []int{2, 4, 8, 16, 32, 64}
-
-// workspaceSizeChoices lists the allowed workspace sizes as "2, 4, ..., or
-// 64", with unit after each size.
-func workspaceSizeChoices(unit string) string {
-	sizes := make([]string, len(sandboxWorkspaceSizesGB))
-	for i, size := range sandboxWorkspaceSizesGB {
-		sizes[i] = strconv.Itoa(size) + unit
-	}
-	last := len(sizes) - 1
-	return strings.Join(sizes[:last], ", ") + ", or " + sizes[last]
-}
 
 func newSandboxCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, rootOpts *rootOptions) *cobra.Command {
 	sandboxCmd := &cobra.Command{
