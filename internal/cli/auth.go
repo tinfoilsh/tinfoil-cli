@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -104,7 +105,6 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 	loginCmd.Flags().String("api-key", "", "Sign in with an admin API key (admin_...) instead of the browser")
 	loginCmd.Flags().Bool("sync", false, "Sync your bunker keys to this machine")
 	loginCmd.Flags().Bool("remote", false, "Sign in with a code from another device, for machines without a browser")
-	loginCmd.MarkFlagsMutuallyExclusive("remote", "sync")
 	loginCmd.MarkFlagsMutuallyExclusive("remote", "api-key")
 	loginCmd.MarkFlagsMutuallyExclusive("remote", "url")
 	return loginCmd
@@ -241,7 +241,7 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, op
 			}()
 		},
 		Verify: func(link, code string) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Open this page in a browser on any device and enter or confirm the code %s:\n\n  %s\n\n%s\n", valueText(code), valueText(link), dimText("Waiting for sign-in (Ctrl-C cancels)..."))
+			fmt.Fprintf(cmd.ErrOrStderr(), "Open this page in a browser on any device and enter or confirm the code %s:\n\n  %s\n\n%s\n", valueText(code), valueText(link), dimText("Waiting (Ctrl-C cancels)..."))
 		},
 		SignedIn: func(name, account string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", okText("Signed in as"), dimText(fmt.Sprintf("%s (%s account).", name, account)))
@@ -252,7 +252,12 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, op
 	}
 	var result auth.LoginResult
 	if remote {
-		err = service.DeviceLogin(ctx, progress)
+		var grant *auth.Grant
+		grant, err = service.DeviceLogin(ctx, progress)
+		if err == nil && syncKeys {
+			err = a.relayKeySync(cmd, ctx, service, grant, progress)
+			result.KeysSynced = err == nil
+		}
 	} else {
 		result, err = service.Login(ctx, syncKeys, progress)
 	}
@@ -265,6 +270,21 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, op
 	}
 	a.offerRegistryEnrollment(cmd)
 	return nil
+}
+
+func (a *accountAccess) relayKeySync(cmd *cobra.Command, ctx context.Context, service *auth.Service, grant *auth.Grant, progress auth.LoginProgress) error {
+	var rows []containerView
+	if _, err := a.client(commandStreams(cmd), cliConfig{ControlplaneURL: a.apiOrigin, login: grant}).doContext(ctx, "GET", "/api/containers", nil, nil, nil, &rows); err != nil {
+		return fmt.Errorf("signed in, but finding a Perimeter for key sync failed: %w", err)
+	}
+	i := slices.IndexFunc(rows, func(row containerView) bool {
+		return checkManagedKind("perimeter", row) == nil && row.Status == "running"
+	})
+	if i < 0 {
+		return errors.New("signed in, but key sync from a machine without a browser needs a running Perimeter in this account")
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "\nYour bunker keys will come through Perimeter %s.\n", valueText(rows[i].Name))
+	return service.RelayKeySync(ctx, grant, rows[i].ID, rows[i].Domain, progress)
 }
 
 func (a *accountAccess) clerkLogout(streams commandIO) error {

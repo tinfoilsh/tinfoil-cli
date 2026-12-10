@@ -46,8 +46,7 @@ func TestInjectedClientAndVersionReachClerkAndKeySync(t *testing.T) {
 	state = controlplane.KeyState{DEKID: &dekID, EncryptedMK: &encrypted}
 	targets, err := service.settings.syncTargets()
 	require.NoError(t, err)
-	ceremony := loginCeremony{service: service, ctx: t.Context(), grant: grant, targets: targets}
-	require.NoError(t, ceremony.saveSyncedKey(&keybundle.SyncEnvelope{DEKID: dekID, DEK: dek}))
+	require.NoError(t, service.saveSyncedKey(t.Context(), grant, targets.APIOrigin, &keybundle.SyncEnvelope{DEKID: dekID, DEK: dek}))
 	saved, err := service.SyncedKey(grant, user)
 	require.NoError(t, err)
 	require.Equal(t, dek, []byte(saved.DEK))
@@ -74,8 +73,7 @@ func TestInjectedRedirectPolicyCannotForwardCredentials(t *testing.T) {
 	require.NoError(t, service.commitLogin(t.Context(), grant))
 	targets, err := service.settings.syncTargets()
 	require.NoError(t, err)
-	ceremony := loginCeremony{service: service, ctx: t.Context(), grant: grant, targets: targets}
-	err = ceremony.saveSyncedKey(&keybundle.SyncEnvelope{})
+	err = service.saveSyncedKey(t.Context(), grant, targets.APIOrigin, &keybundle.SyncEnvelope{})
 	require.ErrorContains(t, err, "refusing a controlplane redirect")
 	require.Zero(t, forwarded.Load())
 }

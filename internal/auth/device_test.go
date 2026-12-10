@@ -21,6 +21,10 @@ func TestDeviceLogin(t *testing.T) {
 		service := testService(t, "https://clerk.example")
 		clerk := &fakeClerk{user: "user_owner", account: "org_b"}
 		device := map[string]any{"device_code": "device-secret", "user_code": "WDJB-MJHT", "verification_uri": "https://accounts.example/device", "expires_in": 60, "interval": 2}
+		login := func(progress LoginProgress) error {
+			_, err := service.DeviceLogin(t.Context(), progress)
+			return err
+		}
 		var replies []string
 		var polls []time.Duration
 		start := time.Now()
@@ -57,7 +61,7 @@ func TestDeviceLogin(t *testing.T) {
 
 		replies = []string{"authorization_pending", "slow_down", "offline", "unavailable", "approved"}
 		var shown string
-		require.NoError(t, service.DeviceLogin(t.Context(), LoginProgress{Verify: func(link, code string) { shown = link + " " + code }}))
+		require.NoError(t, login(LoginProgress{Verify: func(link, code string) { shown = link + " " + code }}))
 		require.Equal(t, "https://accounts.example/device WDJB-MJHT", shown)
 		require.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second, 11 * time.Second, 18 * time.Second, 25 * time.Second}, polls, "slow_down adds 5s; outages are retried")
 		grant, err := service.CurrentGrant()
@@ -66,13 +70,13 @@ func TestDeviceLogin(t *testing.T) {
 		require.Equal(t, "org_b", grant.Account)
 
 		replies = []string{"access_denied"}
-		require.ErrorContains(t, service.DeviceLogin(t.Context(), LoginProgress{}), "denied")
+		require.ErrorContains(t, login(LoginProgress{}), "denied")
 
 		begun := time.Now()
-		require.ErrorContains(t, service.DeviceLogin(t.Context(), LoginProgress{}), "did not complete")
+		require.ErrorContains(t, login(LoginProgress{}), "did not complete")
 		require.Equal(t, 60*time.Second, time.Since(begun), "polling stops when the device code expires")
 
 		device["interval"] = 61
-		require.ErrorContains(t, service.DeviceLogin(t.Context(), LoginProgress{}), "invalid device authorization response")
+		require.ErrorContains(t, login(LoginProgress{}), "invalid device authorization response")
 	})
 }

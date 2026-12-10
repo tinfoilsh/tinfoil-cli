@@ -318,6 +318,7 @@ type SyncRequest struct {
 	UserID        string
 	Account       string
 	Expires       int64
+	Perimeter     string
 }
 
 type SyncTargets struct {
@@ -325,13 +326,17 @@ type SyncTargets struct {
 }
 
 func (r SyncRequest) fields() [][2]string {
-	return [][2]string{
+	fields := [][2]string{
 		{"hpke_pubkey", base64.RawURLEncoding.EncodeToString(r.HPKEPublicKey)},
 		{"request", r.Request},
 		{"user", r.UserID},
 		{"account", r.Account},
 		{"expires", strconv.FormatInt(r.Expires, 10)},
 	}
+	if r.Perimeter != "" {
+		fields = append(fields, [2]string{"perimeter", r.Perimeter})
+	}
+	return fields
 }
 
 func LaunchURL(r SyncRequest, t SyncTargets) string {

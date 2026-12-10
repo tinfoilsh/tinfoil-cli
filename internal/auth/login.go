@@ -227,11 +227,7 @@ func (c *loginCeremony) authorize(code, failure string) {
 		c.grant, c.authErr = c.redeem(code)
 	}
 	if c.authErr == nil && c.syncKeys {
-		c.private, c.err = ecdh.X25519().GenerateKey(rand.Reader)
-		if c.err == nil {
-			c.request = keybundle.SyncRequest{HPKEPublicKey: c.private.PublicKey().Bytes(), Request: randomB64U(32),
-				UserID: c.grant.UserID, Account: c.grant.Account, Expires: c.expires}
-		}
+		c.private, c.request, c.err = newSyncRequest(c.grant, c.expires)
 	}
 	if c.authErr != nil || !c.syncKeys || c.private == nil {
 		close(c.finished)
@@ -275,7 +271,7 @@ func (c *loginCeremony) keyCallback(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(c.finished)
 		defer clear(envelope.DEK)
-		c.err = c.saveSyncedKey(envelope)
+		c.err = c.service.saveSyncedKey(c.ctx, c.grant, c.targets.APIOrigin, envelope)
 	}()
 	http.Redirect(w, r, loginDonePath, http.StatusSeeOther)
 }
@@ -344,23 +340,32 @@ func (s *Service) signIn(ctx context.Context, tokens *clerkTokens) (grant *Grant
 	return grant, email, orgName, nil
 }
 
-func (c *loginCeremony) saveSyncedKey(envelope *keybundle.SyncEnvelope) error {
-	client := controlplane.New(c.targets.APIOrigin, c.service.version, c.service.http, c.service.TokenSource(c.grant))
-	state, err := client.KeyState(c.ctx)
+func newSyncRequest(grant *Grant, expires int64) (*ecdh.PrivateKey, keybundle.SyncRequest, error) {
+	private, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, keybundle.SyncRequest{}, err
+	}
+	return private, keybundle.SyncRequest{HPKEPublicKey: private.PublicKey().Bytes(), Request: randomB64U(32),
+		UserID: grant.UserID, Account: grant.Account, Expires: expires}, nil
+}
+
+func (s *Service) saveSyncedKey(ctx context.Context, grant *Grant, apiOrigin string, envelope *keybundle.SyncEnvelope) error {
+	client := controlplane.New(apiOrigin, s.version, s.http, s.TokenSource(grant))
+	state, err := client.KeyState(ctx)
 	if err != nil {
 		return err
 	}
 	if state.DEKID == nil || *state.DEKID != envelope.DEKID || state.EncryptedMK == nil {
 		return errors.New("the synced key does not match your current key bundle")
 	}
-	if _, err := keybundle.Open(*state.EncryptedMK, envelope.DEK, keybundle.Context{APIOrigin: c.targets.APIOrigin, UserID: c.grant.UserID, DEKID: envelope.DEKID}); err != nil {
+	if _, err := keybundle.Open(*state.EncryptedMK, envelope.DEK, keybundle.Context{APIOrigin: apiOrigin, UserID: grant.UserID, DEKID: envelope.DEKID}); err != nil {
 		return fmt.Errorf("checking the synced key: %w", err)
 	}
-	dek := &SyncedDEK{Version: 1, APIOrigin: c.targets.APIOrigin, UserID: c.grant.UserID, DEKID: envelope.DEKID, DEK: envelope.DEK}
-	return c.service.WhileSignedIn(c.grant, func() error {
-		if err := c.ctx.Err(); err != nil {
+	dek := &SyncedDEK{Version: 1, APIOrigin: apiOrigin, UserID: grant.UserID, DEKID: envelope.DEKID, DEK: envelope.DEK}
+	return s.WhileSignedIn(grant, func() error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return c.service.store.write(dekRecordName(dek.APIOrigin, dek.UserID), dek)
+		return s.store.write(dekRecordName(dek.APIOrigin, dek.UserID), dek)
 	})
 }
