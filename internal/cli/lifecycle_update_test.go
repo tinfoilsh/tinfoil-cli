@@ -418,7 +418,7 @@ func TestUpdateHostMovesRunningContainer(t *testing.T) {
 	}{
 		{name: "moves with nothing but the host", host: "host-b", wantPlans: 2, wantUpdates: 1},
 		{name: "takes a new version along", host: "host-b", withTag: true, wantPlans: 2, wantUpdates: 1},
-		{name: "refuses a change of domain in the same command", host: "host-b", withDebug: true, wantErr: "cannot be combined with --debug"},
+		{name: "refuses --debug in the same command", host: "host-b", withDebug: true, wantErr: "cannot be combined with --debug"},
 		{name: "refuses the host it is already on", host: "host-a", wantErr: "already on host host-a"},
 		{name: "refuses a plan that does not move it", host: "host-b", planLacks: true, wantErr: "does not move the container to host-b", wantPlans: 1},
 	} {
@@ -561,7 +561,7 @@ func TestUpdateBlueGreenRefusesAPlanThatReplaces(t *testing.T) {
 			var updates []map[string]any
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet:
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/"+testContainerID:
 					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","gpus":4,"update_strategy":"replace"}`)
 				case strings.HasSuffix(r.URL.Path, "/update/plan"):
 					writeTestUpdatePlan(t, w, r, testContainerID, "", tt.planned)

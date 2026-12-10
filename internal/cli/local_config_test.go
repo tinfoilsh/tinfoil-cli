@@ -452,7 +452,7 @@ func TestUpdateLocalConfigSendsTheConfigItsPlanNames(t *testing.T) {
 			var updates []map[string]any
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet:
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/"+testContainerID:
 					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","update_strategy":"blue_green"}`)
 				case strings.HasSuffix(r.URL.Path, "/update/plan"):
 					plans++
