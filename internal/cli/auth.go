@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -28,6 +29,9 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
   Sign in and sync your bunker keys to this machine
   tinfoil login --sync
 
+  Sign in from a machine without a browser, such as over SSH
+  tinfoil login --remote
+
   Store an admin API key for automation
   tinfoil login --api-key admin_...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -35,7 +39,8 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 			keyFlag, _ := cmd.Flags().GetString("api-key")
 			if keyFlag == "" && urlFlag == "" {
 				sync, _ := cmd.Flags().GetBool("sync")
-				return accounts.clerkLogin(cmd, sync, openBrowser)
+				remote, _ := cmd.Flags().GetBool("remote")
+				return accounts.clerkLogin(cmd, sync, remote, openBrowser)
 			}
 
 			cfg, _, err := loadConfig(commandStreams(cmd))
@@ -99,6 +104,9 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 	loginCmd.Flags().String("url", "", "Controlplane URL for --api-key (default https://api.tinfoil.sh)")
 	loginCmd.Flags().String("api-key", "", "Sign in with an admin API key (admin_...) instead of the browser")
 	loginCmd.Flags().Bool("sync", false, "Sync your bunker keys to this machine")
+	loginCmd.Flags().Bool("remote", false, "Sign in with a code from another device, for machines without a browser")
+	loginCmd.MarkFlagsMutuallyExclusive("remote", "api-key")
+	loginCmd.MarkFlagsMutuallyExclusive("remote", "url")
 	return loginCmd
 }
 
@@ -214,13 +222,13 @@ func randomB64U(n int) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys bool, openBrowser func(string) error) error {
+func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, openBrowser func(string) error) error {
 	service, err := a.auth(commandStreams(cmd))
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	result, err := service.Login(ctx, syncKeys, auth.LoginProgress{
+	progress := auth.LoginProgress{
 		Authorize: func(launch string) {
 			if !syncKeys {
 				fmt.Fprintln(cmd.ErrOrStderr(), "Tip: run `tinfoil login --sync` to also sync your bunker keys.")
@@ -228,9 +236,12 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys bool, openBrowse
 			fmt.Fprintf(cmd.ErrOrStderr(), "Opening Clerk sign-in. If no browser opens, visit:\n\n  %s\n\n%s\n", valueText(launch), dimText("Waiting for sign-in (Ctrl-C cancels)..."))
 			go func() {
 				if err := openBrowser(launch); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Could not open your browser: %v\n", err)
+					fmt.Fprintf(cmd.ErrOrStderr(), "Could not open your browser: %v\nOn a machine without a browser, run `tinfoil login --remote` instead.\n", err)
 				}
 			}()
+		},
+		Verify: func(link, code string) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Open this page in a browser on any device and enter or confirm the code %s:\n\n  %s\n\n%s\n", valueText(code), valueText(link), dimText("Waiting (Ctrl-C cancels)..."))
 		},
 		SignedIn: func(name, account string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", okText("Signed in as"), dimText(fmt.Sprintf("%s (%s account).", name, account)))
@@ -238,7 +249,18 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys bool, openBrowse
 		SyncCode: func(code string) {
 			fmt.Fprintf(cmd.ErrOrStderr(), "\nEnter this code in the browser tab that just opened:\n\n    %s\n\n%s\n", valueText(code), dimText("Ctrl-C skips key sync and keeps your login."))
 		},
-	})
+	}
+	var result auth.LoginResult
+	if remote {
+		var grant *auth.Grant
+		grant, err = service.DeviceLogin(ctx, progress)
+		if err == nil && syncKeys {
+			err = a.relayKeySync(cmd, ctx, service, grant, progress)
+			result.KeysSynced = err == nil
+		}
+	} else {
+		result, err = service.Login(ctx, syncKeys, progress)
+	}
 	cancel()
 	if err != nil {
 		return err
@@ -248,6 +270,21 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys bool, openBrowse
 	}
 	a.offerRegistryEnrollment(cmd)
 	return nil
+}
+
+func (a *accountAccess) relayKeySync(cmd *cobra.Command, ctx context.Context, service *auth.Service, grant *auth.Grant, progress auth.LoginProgress) error {
+	var rows []containerView
+	if _, err := a.client(commandStreams(cmd), cliConfig{ControlplaneURL: a.apiOrigin, login: grant}).doContext(ctx, "GET", "/api/containers", nil, nil, nil, &rows); err != nil {
+		return fmt.Errorf("signed in, but finding a Perimeter for key sync failed: %w", err)
+	}
+	i := slices.IndexFunc(rows, func(row containerView) bool {
+		return checkManagedKind("perimeter", row) == nil && row.Status == "running" && row.Domain != ""
+	})
+	if i < 0 {
+		return errors.New("signed in, but key sync from a machine without a browser needs a running Perimeter in this account")
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "\nYour bunker keys will come through Perimeter %s.\n", valueText(rows[i].Name))
+	return service.RelayKeySync(ctx, grant, rows[i].ID, rows[i].Domain, progress)
 }
 
 func (a *accountAccess) clerkLogout(streams commandIO) error {
