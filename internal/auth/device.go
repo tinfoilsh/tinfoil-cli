@@ -88,7 +88,7 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) (*Gra
 func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, domain string, progress LoginProgress) error {
 	targets, err := s.settings.syncTargets()
 	if err != nil {
-		return err
+		return fmt.Errorf("signed in, but %w", err)
 	}
 	expires := time.Now().Add(loginLifetime)
 	ctx, stop := context.WithDeadline(ctx, expires)
@@ -102,13 +102,15 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 		progress.Verify(keybundle.LaunchURL(request, targets), keybundle.ConfirmationCode(keybundle.CanonicalRequest(request, targets)))
 	}
 	relay := "https://" + domain + keySyncRelayPath + request.Request
+	var unreachable error
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("signed in, but key sync did not complete: %w; run `tinfoil login --remote --sync` to try again", context.Cause(ctx))
+			return fmt.Errorf("signed in, but key sync did not complete: %w; run `tinfoil login --remote --sync` to try again", cmp.Or(unreachable, context.Cause(ctx)))
 		case <-time.After(keySyncPoll):
 		}
-		payload, err := s.collectKeySync(ctx, relay)
+		var payload string
+		payload, unreachable, err = s.collectKeySync(ctx, relay)
 		if err != nil {
 			return err
 		}
@@ -124,23 +126,25 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 	}
 }
 
-// collectKeySync returns no payload while the keys have not arrived or the Perimeter is unreachable.
-func (s *Service) collectKeySync(ctx context.Context, relay string) (string, error) {
+// collectKeySync returns no payload while the keys have not arrived, and why when the Perimeter is unreachable.
+func (s *Service) collectKeySync(ctx context.Context, relay string) (payload string, unreachable, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relay, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", nil
+		return "", err, nil
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK:
-		payload, err := io.ReadAll(io.LimitReader(resp.Body, keybundle.MaxKeySyncPayloadChars+1))
-		return string(payload), err
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode >= http.StatusInternalServerError:
-		return "", nil
+		body, err := io.ReadAll(io.LimitReader(resp.Body, keybundle.MaxKeySyncPayloadChars+1))
+		return string(body), nil, err
+	case resp.StatusCode == http.StatusNotFound:
+		return "", nil, nil
+	case resp.StatusCode >= http.StatusInternalServerError:
+		return "", fmt.Errorf("the Perimeter answered %s", resp.Status), nil
 	}
-	return "", fmt.Errorf("the Perimeter refused the key sync: %s", resp.Status)
+	return "", nil, fmt.Errorf("the Perimeter refused the key sync: %s", resp.Status)
 }
