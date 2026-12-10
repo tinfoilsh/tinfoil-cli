@@ -29,7 +29,7 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
   tinfoil login --sync
 
   Sign in from a machine without a browser, such as over SSH
-  tinfoil login --device
+  tinfoil login --remote
 
   Store an admin API key for automation
   tinfoil login --api-key admin_...`,
@@ -38,8 +38,8 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 			keyFlag, _ := cmd.Flags().GetString("api-key")
 			if keyFlag == "" && urlFlag == "" {
 				sync, _ := cmd.Flags().GetBool("sync")
-				device, _ := cmd.Flags().GetBool("device")
-				return accounts.clerkLogin(cmd, sync, device, openBrowser)
+				remote, _ := cmd.Flags().GetBool("remote")
+				return accounts.clerkLogin(cmd, sync, remote, openBrowser)
 			}
 
 			cfg, _, err := loadConfig(commandStreams(cmd))
@@ -103,10 +103,10 @@ func newLoginCommand(accounts *accountAccess, openBrowser func(string) error) *c
 	loginCmd.Flags().String("url", "", "Controlplane URL for --api-key (default https://api.tinfoil.sh)")
 	loginCmd.Flags().String("api-key", "", "Sign in with an admin API key (admin_...) instead of the browser")
 	loginCmd.Flags().Bool("sync", false, "Sync your bunker keys to this machine")
-	loginCmd.Flags().Bool("device", false, "Sign in with a code from another device, for machines without a browser")
-	loginCmd.MarkFlagsMutuallyExclusive("device", "sync")
-	loginCmd.MarkFlagsMutuallyExclusive("device", "api-key")
-	loginCmd.MarkFlagsMutuallyExclusive("device", "url")
+	loginCmd.Flags().Bool("remote", false, "Sign in with a code from another device, for machines without a browser")
+	loginCmd.MarkFlagsMutuallyExclusive("remote", "sync")
+	loginCmd.MarkFlagsMutuallyExclusive("remote", "api-key")
+	loginCmd.MarkFlagsMutuallyExclusive("remote", "url")
 	return loginCmd
 }
 
@@ -222,7 +222,7 @@ func randomB64U(n int) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, device bool, openBrowser func(string) error) error {
+func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, openBrowser func(string) error) error {
 	service, err := a.auth(commandStreams(cmd))
 	if err != nil {
 		return err
@@ -236,7 +236,7 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, device bool, op
 			fmt.Fprintf(cmd.ErrOrStderr(), "Opening Clerk sign-in. If no browser opens, visit:\n\n  %s\n\n%s\n", valueText(launch), dimText("Waiting for sign-in (Ctrl-C cancels)..."))
 			go func() {
 				if err := openBrowser(launch); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Could not open your browser: %v\nOn a machine without a browser, run `tinfoil login --device` instead.\n", err)
+					fmt.Fprintf(cmd.ErrOrStderr(), "Could not open your browser: %v\nOn a machine without a browser, run `tinfoil login --remote` instead.\n", err)
 				}
 			}()
 		},
@@ -251,7 +251,7 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, device bool, op
 		},
 	}
 	var result auth.LoginResult
-	if device {
+	if remote {
 		err = service.DeviceLogin(ctx, progress)
 	} else {
 		result, err = service.Login(ctx, syncKeys, progress)

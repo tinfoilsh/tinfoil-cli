@@ -67,7 +67,7 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) error
 		case rejected && failure.code == "access_denied":
 			return errors.New("sign-in was denied in the browser")
 		case rejected && failure.code == "expired_token":
-			return errors.New("the sign-in code expired; run `tinfoil login --device` again")
+			return errors.New("the sign-in code expired; run `tinfoil login --remote` again")
 		case err != nil:
 			return err
 		default:
