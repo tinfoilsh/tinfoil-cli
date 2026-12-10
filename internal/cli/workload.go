@@ -158,15 +158,13 @@ func renderedRelease(template []byte, row containerView, custom bool) error {
 	if err == nil && isJSONConfig([]byte(row.Config)) {
 		return renderedJSONRelease(template, row, env, custom)
 	}
-	var want, got, direct, certProxy yaml.Node
-	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got), yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+	var want, got yaml.Node
+	if err := errors.Join(err, yaml.Unmarshal(template, &want), yaml.Unmarshal([]byte(row.Config), &got)); err != nil {
 		return err
 	}
-	if row.Repo == defaultSandboxRepo && env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
-		overlay(want.Content[0], direct.Content[0])
-		// Bunkers created before the owner relay still carry cert-proxy.
-		if !rendered(&want, &got, "") {
-			overlay(want.Content[0], certProxy.Content[0])
+	if row.Repo == defaultSandboxRepo {
+		if err := bunkerTemplate(&want, &got, env); err != nil {
+			return err
 		}
 	}
 	if !rendered(&want, &got, "") {
@@ -182,18 +180,13 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 	if err != nil {
 		return fmt.Errorf("translating the release template: %w", err)
 	}
-	var want, got, direct, certProxy map[string]any
-	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got), json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+	var want, got map[string]any
+	if err := errors.Join(json.Unmarshal(translated, &want), readJSONConfig(row.Config, &got)); err != nil {
 		return err
 	}
 	if row.Repo == defaultSandboxRepo || custom {
-		takeOwnChoices(want, got, custom)
-		if env["NO_MONITOR"] == "1" {
-			overlayJSON(want, direct)
-			// Bunkers created before the owner relay still carry cert-proxy.
-			if !renderedJSON(want, got, "") {
-				overlayJSON(want, certProxy)
-			}
+		if err := bunkerJSONTemplate(want, got, env, custom); err != nil {
+			return err
 		}
 	}
 	if !renderedJSON(want, got, "") {
@@ -201,6 +194,41 @@ func renderedJSONRelease(template []byte, row containerView, env map[string]stri
 			return errors.New("its config differs from the latest release template beyond its resources, image and CVM")
 		}
 		return errors.New("its config differs from the release template")
+	}
+	return nil
+}
+
+// bunkerTemplate sets in want how a bunker's YAML config may differ from its
+// release template.
+func bunkerTemplate(want, got *yaml.Node, env map[string]string) error {
+	var direct, certProxy yaml.Node
+	if err := errors.Join(yaml.Unmarshal([]byte(releaseDirectSettings), &direct), yaml.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+		return err
+	}
+	if env["NO_MONITOR"] == "1" && len(want.Content) == 1 {
+		overlay(want.Content[0], direct.Content[0])
+		// Bunkers created before the owner relay still carry cert-proxy.
+		if !rendered(want, got, "") {
+			overlay(want.Content[0], certProxy.Content[0])
+		}
+	}
+	return nil
+}
+
+// bunkerJSONTemplate is bunkerTemplate for a JSON config, where a bunker also
+// picks its own choices.
+func bunkerJSONTemplate(want, got map[string]any, env map[string]string, custom bool) error {
+	var direct, certProxy map[string]any
+	if err := errors.Join(json.Unmarshal([]byte(releaseDirectSettings), &direct), json.Unmarshal([]byte(releaseCertProxyTLS), &certProxy)); err != nil {
+		return err
+	}
+	takeOwnChoices(want, got, custom)
+	if env["NO_MONITOR"] == "1" {
+		overlayJSON(want, direct)
+		// Bunkers created before the owner relay still carry cert-proxy.
+		if !renderedJSON(want, got, "") {
+			overlayJSON(want, certProxy)
+		}
 	}
 	return nil
 }
