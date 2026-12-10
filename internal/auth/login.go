@@ -33,6 +33,7 @@ const (
 
 type LoginProgress struct {
 	Authorize func(string)
+	Verify    func(link, code string)
 	SignedIn  func(name, account string)
 	SyncCode  func(string)
 }
@@ -321,21 +322,26 @@ func (c *loginCeremony) redeem(code string) (*Grant, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tokens.RefreshToken == "" {
-		return nil, errors.New("Clerk granted no refresh token")
-	}
-	userID, account, email, orgName, err := c.service.clerkIdentity(c.ctx, tokens.AccessToken)
-	if err != nil {
-		return nil, fmt.Errorf("checking the new login: %w", err)
-	}
+	grant, email, orgName, err := c.service.signIn(c.ctx, tokens)
 	c.email, c.org = email, orgName
-	grant := &Grant{Version: 1, Grant: randomB64U(16), Issuer: c.service.settings.Issuer, ClientID: c.service.settings.ClientID,
+	return grant, err
+}
+
+func (s *Service) signIn(ctx context.Context, tokens *clerkTokens) (grant *Grant, email, orgName string, err error) {
+	if tokens.RefreshToken == "" {
+		return nil, "", "", errors.New("Clerk granted no refresh token")
+	}
+	userID, account, email, orgName, err := s.clerkIdentity(ctx, tokens.AccessToken)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("checking the new login: %w", err)
+	}
+	grant = &Grant{Version: 1, Grant: randomB64U(16), Issuer: s.settings.Issuer, ClientID: s.settings.ClientID,
 		UserID: userID, Account: account, AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken,
 		ExpiresAt: time.Now().Unix() + tokens.ExpiresIn}
-	if err := c.service.commitLogin(c.ctx, grant); err != nil {
-		return nil, err
+	if err := s.commitLogin(ctx, grant); err != nil {
+		return nil, "", "", err
 	}
-	return grant, nil
+	return grant, email, orgName, nil
 }
 
 func (c *loginCeremony) saveSyncedKey(envelope *keybundle.SyncEnvelope) error {
