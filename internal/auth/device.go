@@ -3,6 +3,8 @@ package auth
 import (
 	"cmp"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,9 +78,10 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) (*Gra
 		case err != nil:
 			return nil, err
 		default:
-			grant, email, orgName, err := s.signIn(ctx, tokens)
+			c := &loginCeremony{service: s, ctx: ctx}
+			grant, err := c.signIn(tokens)
 			if err == nil && progress.SignedIn != nil {
-				progress.SignedIn(cmp.Or(email, grant.UserID), cmp.Or(orgName, grant.Account))
+				progress.SignedIn(cmp.Or(c.email, grant.UserID), cmp.Or(c.org, grant.Account))
 			}
 			return grant, err
 		}
@@ -93,28 +96,26 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 	expires := time.Now().Add(loginLifetime)
 	ctx, stop := context.WithDeadline(ctx, expires)
 	defer stop()
-	private, request, err := newSyncRequest(grant, expires.Unix())
+	private, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return err
 	}
-	request.Perimeter = perimeter
+	request := keybundle.SyncRequest{HPKEPublicKey: private.PublicKey().Bytes(), Request: randomB64U(32),
+		UserID: grant.UserID, Account: grant.Account, Expires: expires.Unix(), Perimeter: perimeter}
 	if progress.Verify != nil {
 		progress.Verify(keybundle.LaunchURL(request, targets), keybundle.ConfirmationCode(keybundle.CanonicalRequest(request, targets)))
 	}
 	relay := "https://" + domain + keySyncRelayPath + request.Request
-	var unreachable error
+	var pending error
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("signed in, but key sync did not complete: %w; run `tinfoil login --remote --sync` to try again", cmp.Or(unreachable, context.Cause(ctx)))
+			return fmt.Errorf("signed in, but key sync did not complete: %w; run `tinfoil login --remote --sync` to try again", cmp.Or(pending, context.Cause(ctx)))
 		case <-time.After(keySyncPoll):
 		}
-		var payload string
-		payload, unreachable, err = s.collectKeySync(ctx, relay)
+		payload, err := s.collectKeySync(ctx, relay)
 		if err != nil {
-			return err
-		}
-		if payload == "" {
+			pending = err
 			continue
 		}
 		envelope, err := keybundle.OpenSyncEnvelope(private, request, targets, payload)
@@ -122,29 +123,24 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 			return err
 		}
 		defer clear(envelope.DEK)
-		return s.saveSyncedKey(ctx, grant, targets.APIOrigin, envelope)
+		return (&loginCeremony{service: s, ctx: ctx, grant: grant, targets: targets}).saveSyncedKey(envelope)
 	}
 }
 
-// collectKeySync returns no payload while the keys have not arrived, and why when the Perimeter is unreachable.
-func (s *Service) collectKeySync(ctx context.Context, relay string) (payload string, unreachable, err error) {
+// collectKeySync returns the sealed keys, or why they have not arrived yet.
+func (s *Service) collectKeySync(ctx context.Context, relay string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relay, nil)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", err, nil
+		return "", err
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		body, err := io.ReadAll(io.LimitReader(resp.Body, keybundle.MaxKeySyncPayloadChars+1))
-		return string(body), nil, err
-	case resp.StatusCode == http.StatusNotFound:
-		return "", nil, nil
-	case resp.StatusCode >= http.StatusInternalServerError:
-		return "", fmt.Errorf("the Perimeter answered %s", resp.Status), nil
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the Perimeter answered %s", resp.Status)
 	}
-	return "", nil, fmt.Errorf("the Perimeter refused the key sync: %s", resp.Status)
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, keybundle.MaxKeySyncPayloadChars+1))
+	return string(payload), err
 }

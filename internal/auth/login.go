@@ -227,7 +227,11 @@ func (c *loginCeremony) authorize(code, failure string) {
 		c.grant, c.authErr = c.redeem(code)
 	}
 	if c.authErr == nil && c.syncKeys {
-		c.private, c.request, c.err = newSyncRequest(c.grant, c.expires)
+		c.private, c.err = ecdh.X25519().GenerateKey(rand.Reader)
+		if c.err == nil {
+			c.request = keybundle.SyncRequest{HPKEPublicKey: c.private.PublicKey().Bytes(), Request: randomB64U(32),
+				UserID: c.grant.UserID, Account: c.grant.Account, Expires: c.expires}
+		}
 	}
 	if c.authErr != nil || !c.syncKeys || c.private == nil {
 		close(c.finished)
@@ -271,7 +275,7 @@ func (c *loginCeremony) keyCallback(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(c.finished)
 		defer clear(envelope.DEK)
-		c.err = c.service.saveSyncedKey(c.ctx, c.grant, c.targets.APIOrigin, envelope)
+		c.err = c.saveSyncedKey(envelope)
 	}()
 	http.Redirect(w, r, loginDonePath, http.StatusSeeOther)
 }
@@ -318,54 +322,44 @@ func (c *loginCeremony) redeem(code string) (*Grant, error) {
 	if err != nil {
 		return nil, err
 	}
-	grant, email, orgName, err := c.service.signIn(c.ctx, tokens)
-	c.email, c.org = email, orgName
-	return grant, err
+	return c.signIn(tokens)
 }
 
-func (s *Service) signIn(ctx context.Context, tokens *clerkTokens) (grant *Grant, email, orgName string, err error) {
+func (c *loginCeremony) signIn(tokens *clerkTokens) (*Grant, error) {
 	if tokens.RefreshToken == "" {
-		return nil, "", "", errors.New("Clerk granted no refresh token")
+		return nil, errors.New("Clerk granted no refresh token")
 	}
-	userID, account, email, orgName, err := s.clerkIdentity(ctx, tokens.AccessToken)
+	userID, account, email, orgName, err := c.service.clerkIdentity(c.ctx, tokens.AccessToken)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("checking the new login: %w", err)
+		return nil, fmt.Errorf("checking the new login: %w", err)
 	}
-	grant = &Grant{Version: 1, Grant: randomB64U(16), Issuer: s.settings.Issuer, ClientID: s.settings.ClientID,
+	c.email, c.org = email, orgName
+	grant := &Grant{Version: 1, Grant: randomB64U(16), Issuer: c.service.settings.Issuer, ClientID: c.service.settings.ClientID,
 		UserID: userID, Account: account, AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken,
 		ExpiresAt: time.Now().Unix() + tokens.ExpiresIn}
-	if err := s.commitLogin(ctx, grant); err != nil {
-		return nil, "", "", err
+	if err := c.service.commitLogin(c.ctx, grant); err != nil {
+		return nil, err
 	}
-	return grant, email, orgName, nil
+	return grant, nil
 }
 
-func newSyncRequest(grant *Grant, expires int64) (*ecdh.PrivateKey, keybundle.SyncRequest, error) {
-	private, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, keybundle.SyncRequest{}, err
-	}
-	return private, keybundle.SyncRequest{HPKEPublicKey: private.PublicKey().Bytes(), Request: randomB64U(32),
-		UserID: grant.UserID, Account: grant.Account, Expires: expires}, nil
-}
-
-func (s *Service) saveSyncedKey(ctx context.Context, grant *Grant, apiOrigin string, envelope *keybundle.SyncEnvelope) error {
-	client := controlplane.New(apiOrigin, s.version, s.http, s.TokenSource(grant))
-	state, err := client.KeyState(ctx)
+func (c *loginCeremony) saveSyncedKey(envelope *keybundle.SyncEnvelope) error {
+	client := controlplane.New(c.targets.APIOrigin, c.service.version, c.service.http, c.service.TokenSource(c.grant))
+	state, err := client.KeyState(c.ctx)
 	if err != nil {
 		return err
 	}
 	if state.DEKID == nil || *state.DEKID != envelope.DEKID || state.EncryptedMK == nil {
 		return errors.New("the synced key does not match your current key bundle")
 	}
-	if _, err := keybundle.Open(*state.EncryptedMK, envelope.DEK, keybundle.Context{APIOrigin: apiOrigin, UserID: grant.UserID, DEKID: envelope.DEKID}); err != nil {
+	if _, err := keybundle.Open(*state.EncryptedMK, envelope.DEK, keybundle.Context{APIOrigin: c.targets.APIOrigin, UserID: c.grant.UserID, DEKID: envelope.DEKID}); err != nil {
 		return fmt.Errorf("checking the synced key: %w", err)
 	}
-	dek := &SyncedDEK{Version: 1, APIOrigin: apiOrigin, UserID: grant.UserID, DEKID: envelope.DEKID, DEK: envelope.DEK}
-	return s.WhileSignedIn(grant, func() error {
-		if err := ctx.Err(); err != nil {
+	dek := &SyncedDEK{Version: 1, APIOrigin: c.targets.APIOrigin, UserID: c.grant.UserID, DEKID: envelope.DEKID, DEK: envelope.DEK}
+	return c.service.WhileSignedIn(c.grant, func() error {
+		if err := c.ctx.Err(); err != nil {
 			return err
 		}
-		return s.store.write(dekRecordName(dek.APIOrigin, dek.UserID), dek)
+		return c.service.store.write(dekRecordName(dek.APIOrigin, dek.UserID), dek)
 	})
 }

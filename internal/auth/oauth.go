@@ -161,6 +161,4 @@ type clerkError struct {
 	code   string
 }
 
-func (e *clerkError) Error() string {
-	return fmt.Sprintf("Clerk %s: %d %s", e.path, e.status, e.code)
-}
+func (e *clerkError) Error() string { return fmt.Sprintf("Clerk %s: %d %s", e.path, e.status, e.code) }
