@@ -223,12 +223,10 @@ func newVolumeAttachCommand(newClient authenticatedClientFactory, volumeAttachOp
 				return err
 			}
 			sandbox := c.Repo == defaultSandboxRepo
-			var v *volumeView
+			v, err := resolveVolumeOfKind(list.Volumes, args[0], sandbox)
 			// A bunker's other mounts, such as an older volume to copy from, take any volume.
-			if sandbox && slot != sandboxWorkspaceSlot {
+			if err != nil && sandbox && slot != sandboxWorkspaceSlot {
 				v, err = resolveVolume(list.Volumes, args[0])
-			} else {
-				v, err = resolveVolumeOfKind(list.Volumes, args[0], sandbox)
 			}
 			if err != nil {
 				return err
