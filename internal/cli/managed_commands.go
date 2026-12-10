@@ -214,9 +214,6 @@ with those, storage keys are created on first open and kept only on that machine
 			if sizeChosen && workspace != "" {
 				return errors.New("--workspace-size cannot be combined with --workspace; a reused workspace keeps its size")
 			}
-			if sizeChosen && !slices.Contains(sandboxWorkspaceSizesGB, workspaceSize) {
-				return fmt.Errorf("--workspace-size must be %s (GB)", workspaceSizeChoices(""))
-			}
 			scope, client, err := newScope(commandStreams(cmd))
 			if err != nil {
 				return err
@@ -283,7 +280,7 @@ with those, storage keys are created on first open and kept only on that machine
 		cmd.MarkFlagsMutuallyExclusive("perimeter", "no-perimeter")
 		cmd.Flags().StringVar(&workspace, "workspace", "", "Reuse an unattached workspace volume by name or ID")
 		cmd.Flags().StringVar(&host, "host", "", "Run on this host, such as the one holding a volume to attach later")
-		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
+		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB (default %d)", defaultWorkspaceSizeGB))
 	}
 	return cmd
 }

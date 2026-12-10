@@ -517,11 +517,6 @@ func TestVolumeCreateSandbox(t *testing.T) {
 			wantPaths: []string{"GET /api/containers/hosts", "POST /api/volumes"},
 		},
 		{
-			name:    "binary size is not a workspace size",
-			args:    []string{"--bunker", "--size", "16GiB"},
-			wantErr: "--size for a bunker volume must be 2GB, 4GB, 8GB, 16GB, 32GB, or 64GB",
-		},
-		{
 			name:    "auto-unlock is for container volumes",
 			args:    []string{"--bunker", "--size", "16GB", "--auto-unlock"},
 			wantErr: "--auto-unlock does not apply to bunker volumes",

@@ -129,9 +129,6 @@ func newVolumeCreateCommand(newClient authenticatedClientFactory, volumeStore st
 			if err != nil {
 				return fmt.Errorf("--size: %w", err)
 			}
-			if volumeCreateOpts.volumeCreateSandbox && !isWorkspaceSize(size) {
-				return fmt.Errorf("--size for a bunker volume must be %s", workspaceSizeChoices("GB"))
-			}
 			client, err := newClient(commandStreams(cmd))
 			if err != nil {
 				return err
@@ -171,7 +168,7 @@ func newVolumeCreateCommand(newClient authenticatedClientFactory, volumeStore st
 	addStorageArtifactFlags(volumeCreateCmd, false)
 	volumeCreateCmd.Flags().StringVar(&volumeCreateOpts.volumeCreateSize, "size", "", "Volume size, e.g. 16GB or 2TB [required]")
 	volumeCreateCmd.Flags().StringVar(&volumeCreateOpts.volumeCreateHost, "host", "", "Host to store the volume on (see 'tinfoil container hosts')")
-	volumeCreateCmd.Flags().BoolVar(&volumeCreateOpts.volumeCreateSandbox, "bunker", false, "Create a bunker workspace volume of "+workspaceSizeChoices("GB")+"; personal accounts only have bunker volumes")
+	volumeCreateCmd.Flags().BoolVar(&volumeCreateOpts.volumeCreateSandbox, "bunker", false, "Create a bunker workspace volume; personal accounts only have bunker volumes")
 	_ = volumeCreateCmd.MarkFlagRequired("size")
 	return volumeCreateCmd
 }
@@ -751,11 +748,6 @@ var sizeUnits = map[string]int64{
 	"mb":  1e6,
 	"gb":  1e9,
 	"tb":  1e12,
-}
-
-// isWorkspaceSize reports whether size is one of the sandbox workspace sizes.
-func isWorkspaceSize(size int64) bool {
-	return slices.ContainsFunc(sandboxWorkspaceSizesGB, func(gb int) bool { return int64(gb)*sizeUnits["gb"] == size })
 }
 
 // parseSize reads a byte count with an optional unit: 16GB, 30 GB, 1.5TB,
