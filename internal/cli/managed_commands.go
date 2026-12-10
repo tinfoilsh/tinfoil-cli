@@ -199,7 +199,7 @@ func newMonitorDeleteCmd(newScope scopeClientFactory) *cobra.Command {
 }
 
 func newManagedCreateCmd(pollingOpts *pollingOptions, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, waitOpts *waitOptions, kind string) *cobra.Command {
-	var tag, publicKey, monitor, workspace string
+	var tag, publicKey, monitor, workspace, host string
 	var workspaceSize int
 	var noPerimeter bool
 	cmd := &cobra.Command{
@@ -252,6 +252,9 @@ with those, storage keys are created on first open and kept only on that machine
 				if sizeChosen {
 					body["workspace_size_gb"] = workspaceSize
 				}
+				if host != "" {
+					body["host_name"] = host
+				}
 			} else {
 				body["object_storage"] = map[string]any{}
 			}
@@ -279,6 +282,7 @@ with those, storage keys are created on first open and kept only on that machine
 		cmd.Flags().BoolVar(&noPerimeter, "no-perimeter", false, "Create without a Perimeter; its traffic is not tunneled and Perimeter services are unavailable")
 		cmd.MarkFlagsMutuallyExclusive("perimeter", "no-perimeter")
 		cmd.Flags().StringVar(&workspace, "workspace", "", "Reuse an unattached workspace volume by name or ID")
+		cmd.Flags().StringVar(&host, "host", "", "Run on this host, such as the one holding a volume to attach later")
 		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
 	}
 	return cmd
