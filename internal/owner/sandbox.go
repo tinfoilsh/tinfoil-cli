@@ -68,6 +68,7 @@ const (
 	sandboxEnrollPath   = "/enroll"
 	sandboxMembersPath  = "/members"
 	sandboxUnlockPath   = "/unlock"
+	sandboxEndorsedPath = "/endorsement"
 	sandboxAttestPath   = "/api/containers/%s/owner/attestation"
 
 	// Monitor routes to a sandbox boot by a name derived from its SSH host key.
@@ -100,11 +101,35 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	if err != nil {
 		return nil, err
 	}
-	keys, err := s.resolveResourceKeys(ctx, cp, scope, row, target.Environment[SandboxOwnerEnv], "sandbox", binding, dir, true)
+	owner := target.Environment[SandboxOwnerEnv]
+	var keys *resourceKeys
+	name, grant := monitor.membership(row.ID)
+	switch {
+	case grant != nil:
+		keys, err = monitor.adminKeys(name, grant, owner, *binding.InstanceID)
+	case name != "":
+		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
+	default:
+		keys, err = s.resolveResourceKeys(ctx, cp, scope, row, owner, "sandbox", binding, dir, true)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return s.openSandbox(ctx, scope, cp, target, binding, monitor, keys, dir, verifier)
+	sandbox, err := s.openSandbox(ctx, scope, cp, target, binding, monitor, keys, dir, verifier)
+	if err != nil || !keys.member {
+		return sandbox, err
+	}
+	// A member trusts the bunker by the endorsement its owner stored on it, which the Perimeter's owner signed.
+	var endorsement string
+	if err = sandbox.owner.call(ctx, sandboxEndorsedPath, nil, &endorsement); err == nil && !endorsed(endorsement, name, owner, monitor.owner) {
+		err = fmt.Errorf("bunker %s was not shared with you by the Perimeter's owner", row.Name)
+	}
+	if err != nil {
+		sandbox.monitor = nil
+		sandbox.close()
+		return nil, err
+	}
+	return sandbox, nil
 }
 
 func SandboxBinding(scope Scope, target *Workload) (keybundle.Binding, error) {
@@ -179,6 +204,24 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 	s.profile = ConnectionInfo{Name: row.Name, HostName: routeName(host), Port: defaultSSHPort, HostKeyAlias: row.Domain,
 		User: SandboxLoginUser, IdentityFile: identity, HostKey: host, ResourceID: resourceID,
 		Jump: monitorJump(row.Name, address, portNumber, monitor.dir, monitor.hostKey, monitor.domain)}
+	if keys.grant != nil || keys.member {
+		// A bunker's SSH takes owner calls only from its owner, so a member's and an admin's go to its owner
+		// channel, which knows a member by its key and an admin by its grant. The Perimeter relays that channel.
+		bunker, err := connection.EndorsedSessionKey(row.Domain, verified)
+		if err != nil {
+			return nil, err
+		}
+		perimeter, err := verifier.MonitorSession(monitor.domain, monitor.pin)
+		if err != nil {
+			return nil, err
+		}
+		s.owner.open = func(ctx context.Context) (*ownerChannel, error) {
+			return openOwnerChannel(ctx, "wss://"+monitor.domain+ownerSocketPath, keys.signer,
+				ownerSession{perimeter, monitorOwnerProtocol, map[string]any{"open": "relay", "instance_id": s.owner.instance}},
+				ownerSession{bunker, sandboxOwnerProtocol, map[string]any{"open": "rpc", "grant": keys.grant}})
+		}
+		s.profile.Jump.IdentityFile = identity
+	}
 	return s, nil
 }
 
@@ -284,6 +327,9 @@ func (service *Service) RelinkSandbox(ctx context.Context, scope Scope, cp *cont
 }
 
 func (s *Sandbox) close() {
+	if s.owner != nil && s.owner.channel != nil {
+		s.owner.channel.conn.CloseNow()
+	}
 	if s.keys != nil {
 		s.keys.close()
 	}
@@ -311,7 +357,7 @@ type sandboxStatus struct {
 
 func (s *Sandbox) Enroll(ctx context.Context) error {
 	// A member only logs in; its owner enrolls and unlocks the bunker.
-	if s.keys == nil {
+	if s.keys == nil || s.keys.member {
 		return nil
 	}
 	if !time.Now().Before(s.expires) {
@@ -387,7 +433,7 @@ func (s *Sandbox) enrollSandbox(ctx context.Context, volume, host string) error 
 		MonitorHostKey      string `json:"monitor_host_key"`
 		DiskKey             b64u   `json:"disk_key"`
 		AllowInitialize     bool   `json:"allow_initialize"`
-	}{s.keys.monitorIdentitySeed, host, s.keys.storageKey, true}
+	}{s.keys.monitorIdentitySeed, host, s.keys.storageKey, s.keys.grant == nil}
 	var status sandboxStatus
 	if err := s.owner.call(ctx, sandboxEnrollPath, input, &status); err != nil {
 		return fmt.Errorf("%w; rerun `tinfoil bunker start %s` to reconcile", err, s.box.Name)
@@ -415,6 +461,9 @@ type sandboxOwner struct {
 	instance string
 	dial     func(context.Context) (*ssh.Client, error)
 	expires  time.Time
+	// open reaches the bunker's owner channel for an admin, whose calls share the one channel.
+	open    func(context.Context) (*ownerChannel, error)
+	channel *ownerChannel
 }
 
 type relayReply struct {
@@ -506,6 +555,15 @@ func (s *Sandbox) dial(ctx context.Context) (*ssh.Client, error) {
 func (o *sandboxOwner) call(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithDeadline(ctx, o.expires)
 	defer cancel()
+	if o.open != nil {
+		if o.channel == nil {
+			var err error
+			if o.channel, err = o.open(ctx); err != nil {
+				return err
+			}
+		}
+		return o.channel.call(ctx, path, input, out)
+	}
 	err := o.forward(ctx, path, input, out)
 	if !errors.As(err, new(*ssh.OpenChannelError)) {
 		return err

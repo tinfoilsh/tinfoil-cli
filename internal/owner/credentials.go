@@ -207,6 +207,8 @@ type resourceKeys struct {
 	keyID               string
 	umkPath             string
 	member              bool
+	// grant is a bunker owner's signature for this key, which makes it an admin of that bunker.
+	grant []byte
 }
 
 func (k *resourceKeys) close() {

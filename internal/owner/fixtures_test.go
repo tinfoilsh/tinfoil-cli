@@ -66,6 +66,9 @@ func (f relayVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 func (f relayVerifier) MonitorHost(string, verify.Pin) (ssh.PublicKey, error) {
 	panic("unexpected Monitor verification")
 }
+func (f relayVerifier) MonitorSession(string, verify.Pin) ([]byte, error) {
+	panic("unexpected Monitor verification")
+}
 
 type hostEvidence struct {
 	host    ssh.PublicKey
