@@ -26,10 +26,10 @@ const (
 )
 
 // The console records the bunkers a member or trusted device was added to in these tables of the Perimeter's data.
-var memberTables = []string{"members", devicesTable}
+var memberTables = []string{invitedTable, "devices"}
 
-// An identity in neither table is a trusted device the CLI enrolled.
-const devicesTable = "devices"
+// An identity here joined by invite link with a key from its synced keys; a trusted device brings an SSH key.
+const invitedTable = "members"
 
 // bunkerGrant is what the console records for an admin of a bunker: the Perimeter owner's endorsement of
 // the bunker, the bunker owner's signature for the admin's key, and the bunker's keys sealed to that key.
@@ -144,37 +144,36 @@ func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err er
 }
 
 // recordMember notes on the Perimeter that the identity holding key was added to the bunker it knows by
-// name, which is how that member finds the bunker. It reports whether key is an identity there.
+// name, which is how that member finds the bunker. It reports whether that identity joined by invite.
 func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool, error) {
 	member := m.identityOf(key)
-	if member == "" {
-		return false, nil
-	}
-	table, bunkers := devicesTable, map[string]json.RawMessage{}
-	for _, candidate := range memberTables {
+	for _, table := range memberTables {
 		var members map[string]json.RawMessage
-		json.Unmarshal(m.view.Config.Data[candidate], &members)
-		if record, ok := members[member]; ok {
-			table = candidate
-			json.Unmarshal(record, &bunkers)
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		record, ok := members[member]
+		if !ok {
+			continue
 		}
+		bunkers := map[string]json.RawMessage{}
+		json.Unmarshal(record, &bunkers)
+		plain, _ := json.Marshal(id)
+		var grant struct {
+			ID string `json:"id"`
+		}
+		if bytes.Equal(bunkers[name], plain) || json.Unmarshal(bunkers[name], &grant) == nil && grant.ID == id {
+			return table == invitedTable, nil
+		}
+		bunkers[name] = plain
+		var view monitorView
+		change := map[string]any{"path": []string{"data", table, member}, "value": bunkers}
+		if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": []any{change}}, &view); err != nil {
+			return false, err
+		}
+		m.view = view
+		m.checkpoint(ctx)
+		return table == invitedTable, nil
 	}
-	plain, _ := json.Marshal(id)
-	var grant struct {
-		ID string `json:"id"`
-	}
-	if bytes.Equal(bunkers[name], plain) || json.Unmarshal(bunkers[name], &grant) == nil && grant.ID == id {
-		return true, nil
-	}
-	bunkers[name] = plain
-	var view monitorView
-	change := map[string]any{"path": []string{"data", table, member}, "value": bunkers}
-	if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": []any{change}}, &view); err != nil {
-		return true, err
-	}
-	m.view = view
-	m.checkpoint(ctx)
-	return true, nil
+	return false, nil
 }
 
 // endorsed reports whether the Perimeter's owner signed that the bunker it knows by name measures owner.
