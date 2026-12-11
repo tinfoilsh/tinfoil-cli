@@ -33,8 +33,9 @@ type bunkerGrant struct {
 	Keys        string `json:"keys"`
 }
 
-// grant finds the record that makes this member's key an admin of the bunker, and the name the Perimeter knows the bunker by.
-func (m *Monitor) grant(id string) (string, *bunkerGrant) {
+// membership finds the record of the bunker this member's key was added to, and the name the Perimeter
+// knows the bunker by. An admin's record is a grant; a plain member's is only the bunker's ID.
+func (m *Monitor) membership(id string) (string, *bunkerGrant) {
 	if m == nil || !m.keys.member {
 		return "", nil
 	}
@@ -48,7 +49,11 @@ func (m *Monitor) grant(id string) (string, *bunkerGrant) {
 			json.Unmarshal(m.view.Config.Data[table], &members)
 			json.Unmarshal(members[member], &bunkers)
 			for name, record := range bunkers {
+				var plain string
 				var grant bunkerGrant
+				if json.Unmarshal(record, &plain) == nil && plain == id {
+					return name, nil
+				}
 				if json.Unmarshal(record, &grant) == nil && grant.ID == id {
 					return name, &grant
 				}
