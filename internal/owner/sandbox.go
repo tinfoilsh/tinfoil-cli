@@ -404,8 +404,8 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 
 // Members adds or removes one SSH key, unless change is empty, and lists the keys that may log in besides the owner's.
 // An add through a Perimeter this user owns also endorses the bunker to its members and records it on the key's
-// identity there; invited reports that the identity joined by invite, so it needs no owner key to open the bunker.
-func (s *Sandbox) Members(ctx context.Context, change, key string) (keys []string, invited bool, err error) {
+// identity there, which recorded reports.
+func (s *Sandbox) Members(ctx context.Context, change, key string) (keys []string, recorded bool, err error) {
 	path, input, name := sandboxMembersPath, any(nil), ""
 	if change != "" {
 		member := map[string]string{"key": key}
@@ -419,8 +419,8 @@ func (s *Sandbox) Members(ctx context.Context, change, key string) (keys []strin
 	if err = s.owner.call(ctx, path, input, &keys); err != nil || name == "" {
 		return keys, false, err
 	}
-	invited, err = s.monitor.recordMember(ctx, key, name, s.box.ID)
-	return keys, invited, err
+	recorded, err = s.monitor.recordMember(ctx, key, name, s.box.ID)
+	return keys, recorded, err
 }
 
 func (s *Sandbox) status(ctx context.Context) (sandboxStatus, error) {

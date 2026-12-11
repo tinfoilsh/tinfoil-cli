@@ -92,18 +92,21 @@ func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope sco
 			if err := s.enroll(cmd.Context()); err != nil {
 				return err
 			}
-			keys, invited, err := s.Members(cmd.Context(), op.change, strings.Join(args[1:], ""))
+			keys, recorded, err := s.Members(cmd.Context(), op.change, strings.Join(args[1:], ""))
 			if err != nil {
 				return humanControlplaneError(err)
 			}
 			for _, key := range keys {
 				fmt.Fprintln(cmd.OutOrStdout(), key)
 			}
-			if invited {
-				fmt.Fprintf(cmd.ErrOrStderr(), "They joined its Perimeter, so they log in after running: tinfoil attest-ssh %s --install\n", row.ID)
-			} else if op.change == "add" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "They log in after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", row.ID, target.env[sandboxOwnerEnv])
-				if sandboxNetworkMatches(*row) {
+			if op.change == "add" {
+				login := "They log in"
+				if recorded {
+					fmt.Fprintf(cmd.ErrOrStderr(), "If this is the key your Perimeter's invite link gave them, they log in after running: tinfoil attest-ssh %s --install\n", row.ID)
+					login = "If it is an SSH key of their own, they log in"
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", login, row.ID, target.env[sandboxOwnerEnv])
+				if !recorded && sandboxNetworkMatches(*row) {
 					fmt.Fprintln(cmd.ErrOrStderr(), "They reach it through its Perimeter, so also add their key there as a trusted device.")
 				}
 			}

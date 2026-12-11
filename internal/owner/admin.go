@@ -26,10 +26,7 @@ const (
 )
 
 // The console records the bunkers a member or trusted device was added to in these tables of the Perimeter's data.
-var memberTables = []string{invitedTable, "devices"}
-
-// An identity here joined by invite link with a key from its synced keys; a trusted device brings an SSH key.
-const invitedTable = "members"
+var memberTables = []string{"members", "devices"}
 
 // bunkerGrant is what the console records for an admin of a bunker: the Perimeter owner's endorsement of
 // the bunker, the bunker owner's signature for the admin's key, and the bunker's keys sealed to that key.
@@ -144,7 +141,7 @@ func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err er
 }
 
 // recordMember notes on the Perimeter that the identity holding key was added to the bunker it knows by
-// name, which is how that member finds the bunker. It reports whether that identity joined by invite.
+// name, which is how that member finds the bunker. It reports whether key is a member or trusted device there.
 func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool, error) {
 	member := m.identityOf(key)
 	for _, table := range memberTables {
@@ -161,7 +158,7 @@ func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool,
 			ID string `json:"id"`
 		}
 		if bytes.Equal(bunkers[name], plain) || json.Unmarshal(bunkers[name], &grant) == nil && grant.ID == id {
-			return table == invitedTable, nil
+			return true, nil
 		}
 		bunkers[name] = plain
 		var view monitorView
@@ -171,7 +168,7 @@ func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool,
 		}
 		m.view = view
 		m.checkpoint(ctx)
-		return table == invitedTable, nil
+		return true, nil
 	}
 	return false, nil
 }
