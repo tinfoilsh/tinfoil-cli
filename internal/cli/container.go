@@ -51,7 +51,7 @@ func newContainerCommand(pollingOpts *pollingOptions, newClient authenticatedCli
 	containerCmd.AddCommand(newContainerDeleteCommand(newClient, &containerDeleteOptions{}))
 	containerCmd.AddCommand(newContainerDeployCommand(pollingOpts, newClient, &containerDeployOptions{}, outputOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerStopCommand(newClient, outputOpts))
-	containerCmd.AddCommand(newContainerUpdateCommand(pollingOpts, newClient, &containerUpdateOptions{}, outputOpts, &waitOptions{}))
+	containerCmd.AddCommand(newContainerUpdateCommand(pollingOpts, newClient, &containerUpdateOptions{}, outputOpts, rootOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerPromoteCommand(pollingOpts, newClient, outputOpts, &waitOptions{}))
 	containerCmd.AddCommand(newContainerCancelCommand(newClient, &containerCancelOptions{}))
 	containerCmd.AddCommand(newContainerMetricsCommand(newClient, &containerMetricsOptions{}))
@@ -479,7 +479,7 @@ func newContainerStopCommand(newClient authenticatedClientFactory, outputOpts *o
 	return containerStopCmd
 }
 
-func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, waitOpts *waitOptions) *cobra.Command {
+func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, rootOpts *rootOptions, waitOpts *waitOptions) *cobra.Command {
 	containerUpdateCmd := &cobra.Command{
 		Use:   "update [id|name]",
 		Short: "Update a running container to a new tag or configuration",
@@ -487,12 +487,19 @@ func newContainerUpdateCommand(pollingOpts *pollingOptions, newClient authentica
 update has downtime. Every update shows its plan and asks you to confirm it;
 pass --yes to skip the prompt, or --dry-run to see the plan only.
 
-With --host the container moves to another host without downtime and nothing
-else changes. Containers that update with downtime cannot move this way: stop
-them, then run "tinfoil container deploy --host".`,
+A multi-GPU container can avoid that downtime: with --blue-green its new
+version starts next to it when its host has that many GPUs free, and with
+--host it starts on another host.
+
+With --host the container moves to another host without downtime, taking the
+new version along when the command names one. Containers with persistent
+volumes cannot move this way: stop them, then run "tinfoil container deploy
+--host".
+
+A container launched from a local config takes its new config from --config.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runContainerUpdate(pollingOpts, newClient, containerUpdateOpts, outputOpts, waitOpts, cmd, args)
+			return runContainerUpdate(pollingOpts, newClient, containerUpdateOpts, outputOpts, rootOpts, waitOpts, cmd, args)
 		},
 	}
 	containerUpdateCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
@@ -505,7 +512,8 @@ them, then run "tinfoil container deploy --host".`,
 	containerUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateCustomDomain, "custom-domain", "", "Replace the custom domain (empty string clears it)")
-	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with other changes (see 'tinfoil container hosts')")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateHost, "host", "", "Move the running container to another host without downtime; cannot be combined with --debug, --hold or --custom-domain (see 'tinfoil container hosts')")
+	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateBlueGreen, "blue-green", false, "Start the new version of a multi-GPU container next to it instead of replacing it; its host needs that many free GPUs")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateYes, "yes", false, "Approve the update plan without prompting")
 	containerUpdateCmd.Flags().BoolVar(&containerUpdateOpts.updateDryRun, "dry-run", false, "Show the update plan and stop without changing anything")
 	return containerUpdateCmd
@@ -799,8 +807,9 @@ func parseKeyValues(in []string) (map[string]string, error) {
 }
 
 // moveExclusiveFlags are the update flags a host move cannot be combined
-// with: the controlplane accepts a move only as the sole change.
-var moveExclusiveFlags = []string{"tag", "variable", "secret", "ssh-key", "debug", "hold", "mark-latest", "custom-domain"}
+// with: the controlplane moves a container on the domain it has and puts its
+// candidate straight into service.
+var moveExclusiveFlags = []string{"debug", "hold", "custom-domain"}
 
 // buildLifecycleBody assembles the request body shared by /deploy and
 // /update. Only fields whose flag was set on the command line are included
@@ -1169,7 +1178,7 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 	return followAndRender(pollingOpts, commandStreams(cmd), outputOpts, waitOpts, client, deployed, attached)
 }
 
-func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, waitOpts *waitOptions, cmd *cobra.Command, args []string) error {
+func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClientFactory, containerUpdateOpts *containerUpdateOptions, outputOpts *outputOptions, rootOpts *rootOptions, waitOpts *waitOptions, cmd *cobra.Command, args []string) error {
 	body, err := buildLifecycleBody(cmd,
 		containerUpdateOpts.updateTag, containerUpdateOpts.updateVariables, containerUpdateOpts.updateSecrets, containerUpdateOpts.updateSSHKeys,
 		containerUpdateOpts.updateDebug, containerUpdateOpts.updateMarkLatestRelease, containerUpdateOpts.updateCustomDomain, containerUpdateOpts.updateHost,
@@ -1184,7 +1193,7 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 		}
 		for _, name := range moveExclusiveFlags {
 			if cmd.Flags().Changed(name) {
-				return fmt.Errorf("--host moves the container on its own and cannot be combined with --%s; move it first, then update it", name)
+				return fmt.Errorf("--host cannot be combined with --%s; move the container first, then update it", name)
 			}
 		}
 	}
@@ -1197,6 +1206,9 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	} else if cmd.Annotations[managedKindAnnotation] != "" {
 		body["hold"] = false
 	}
+	if containerUpdateOpts.updateBlueGreen {
+		body["update_strategy"] = updateStrategyBlueGreen
+	}
 
 	client, err := newClient(commandStreams(cmd))
 	if err != nil {
@@ -1208,6 +1220,16 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	}
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
 		return err
+	}
+	if rootOpts.localConfigFile != "" {
+		if c.Source != containerSourceLocal {
+			return fmt.Errorf("--config updates only a container launched from a local config; %s was not", c.Name)
+		}
+		config, err := readLocalConfig(rootOpts)
+		if err != nil {
+			return err
+		}
+		body["config"] = config
 	}
 	// The controlplane treats the current host as no host change, which would
 	// restart the container in place instead of moving it.

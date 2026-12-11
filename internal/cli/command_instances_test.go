@@ -267,7 +267,7 @@ func newCommandFixture() *commandFixture {
 	f.containerMetricsCmd = newContainerMetricsCommand(testAuthedClient, f.containerMetricsOpts)
 	f.containerPromoteCmd = newContainerPromoteCommand(f.pollingOpts, testAuthedClient, f.outputOpts, f.waitOpts)
 	f.containerStopCmd = newContainerStopCommand(testAuthedClient, f.outputOpts)
-	f.containerUpdateCmd = newContainerUpdateCommand(f.pollingOpts, testAuthedClient, f.containerUpdateOpts, f.outputOpts, f.waitOpts)
+	f.containerUpdateCmd = newContainerUpdateCommand(f.pollingOpts, testAuthedClient, f.containerUpdateOpts, f.outputOpts, f.rootOpts, f.waitOpts)
 	f.domainAddCmd = newDomainAddCommand(testAuthedClient, f.outputOpts)
 	f.domainCmd = newDomainCommand(testAuthedClient, f.outputOpts)
 	f.domainDeleteCmd = newDomainDeleteCommand(testAuthedClient)
