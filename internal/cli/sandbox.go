@@ -92,7 +92,7 @@ func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope sco
 			if err := s.enroll(cmd.Context()); err != nil {
 				return err
 			}
-			keys, err := s.Members(cmd.Context(), op.change, strings.Join(args[1:], ""))
+			keys, recorded, err := s.Members(cmd.Context(), op.change, strings.Join(args[1:], ""))
 			if err != nil {
 				return humanControlplaneError(err)
 			}
@@ -101,7 +101,10 @@ func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope sco
 			}
 			if op.change == "add" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "They log in after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", row.ID, target.env[sandboxOwnerEnv])
-				if sandboxNetworkMatches(*row) {
+				switch {
+				case recorded:
+					fmt.Fprintln(cmd.ErrOrStderr(), "Their key is on its Perimeter, so if they joined that in the console they open this bunker without --owner-key.")
+				case sandboxNetworkMatches(*row):
 					fmt.Fprintln(cmd.ErrOrStderr(), "They reach it through its Perimeter, so also add their key there as a trusted device.")
 				}
 			}

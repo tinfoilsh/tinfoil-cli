@@ -196,15 +196,18 @@ func (m *Monitor) unlock(restoreDevice bool) error {
 	return nil
 }
 
-func (m *Monitor) authorizes(agent string) bool {
-	want, _, _, _, err := ssh.ParseAuthorizedKey([]byte(agent))
-	for _, identity := range m.view.Config.Identities {
-		key, _, _, _, keyErr := ssh.ParseAuthorizedKey([]byte(identity.Key))
-		if err == nil && keyErr == nil && bytes.Equal(key.Marshal(), want.Marshal()) {
-			return true
+func (m *Monitor) authorizes(agent string) bool { return m.identityOf(agent) != "" }
+
+// identityOf names the identity that holds key, or nothing when none does.
+func (m *Monitor) identityOf(key string) string {
+	want, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
+	for name, identity := range m.view.Config.Identities {
+		held, _, _, _, heldErr := ssh.ParseAuthorizedKey([]byte(identity.Key))
+		if err == nil && heldErr == nil && bytes.Equal(held.Marshal(), want.Marshal()) {
+			return name
 		}
 	}
-	return false
+	return ""
 }
 
 func (m *Monitor) enrollAgent(ctx context.Context, name, agent string) error {
