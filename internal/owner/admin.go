@@ -98,19 +98,23 @@ func (m *Monitor) adminKeys(name string, grant *bunkerGrant, owner, instance str
 	if err := json.Unmarshal(plain, &keys); err != nil {
 		return nil, err
 	}
+	if len(keys.MonitorIdentitySeed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("bunker %s's sealed keys hold no Perimeter identity", name)
+	}
 	return &resourceKeys{service: m.service, mode: "tmk", signer: m.keys.signer, ownerSeed: bytes.Clone(m.keys.ownerSeed),
 		monitorIdentitySeed: keys.MonitorIdentitySeed, storageKey: keys.DiskKey, grant: grant.Unlock}, nil
 }
 
 // endorsed reports whether the Perimeter's owner signed that the bunker it knows by name measures owner.
 func endorsed(signature, name, owner, perimeterOwner string) bool {
-	key, keyErr := measuredOwner(perimeterOwner)
+	key, _ := measuredOwner(perimeterOwner)
+	verifier, ok := key.(ssh.CryptoPublicKey)
 	raw, err := keybundle.DecodeBase64URL(signature, -1)
-	if keyErr != nil || err != nil {
+	if !ok || err != nil {
 		return false
 	}
 	message := []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00"))
-	switch public := key.(ssh.CryptoPublicKey).CryptoPublicKey().(type) {
+	switch public := verifier.CryptoPublicKey().(type) {
 	case ed25519.PublicKey:
 		return ed25519.Verify(public, message, raw)
 	case *ecdsa.PublicKey:
