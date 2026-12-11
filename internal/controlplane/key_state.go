@@ -9,7 +9,10 @@ import (
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 )
 
-const KeyStatePath = "/api/sandboxes/owner-key"
+const (
+	KeyStatePath = "/api/sandboxes/owner-key"
+	KeySyncPath  = KeyStatePath + "/sync/"
+)
 
 type KeyState struct {
 	Revision    uint64          `json:"revision"`
@@ -30,6 +33,14 @@ func (s *KeyState) Validate() error {
 		return errors.New("controlplane returned an invalid key state")
 	}
 	return nil
+}
+
+func (c *Client) TakeKeySync(ctx context.Context, request string) (string, error) {
+	var reply struct {
+		Payload string `json:"payload"`
+	}
+	_, err := c.Do(ctx, "GET", KeySyncPath+request, nil, nil, nil, &reply)
+	return reply.Payload, err
 }
 
 func (c *Client) KeyState(ctx context.Context) (*KeyState, error) {

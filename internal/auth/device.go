@@ -8,13 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 )
 
@@ -23,7 +23,6 @@ const (
 	devicePollInterval = 5 * time.Second
 	deviceSlowDown     = 5 * time.Second
 	maxDeviceSeconds   = int64(math.MaxInt64 / time.Second)
-	keySyncRelayPath   = "/key-sync/"
 	keySyncPoll        = 2 * time.Second
 )
 
@@ -88,7 +87,7 @@ func (s *Service) DeviceLogin(ctx context.Context, progress LoginProgress) (*Gra
 	}
 }
 
-func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, domain string, progress LoginProgress) error {
+func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, progress LoginProgress) error {
 	targets, err := s.settings.syncTargets()
 	if err != nil {
 		return fmt.Errorf("signed in, but %w", err)
@@ -101,11 +100,11 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 		return err
 	}
 	request := keybundle.SyncRequest{HPKEPublicKey: private.PublicKey().Bytes(), Request: randomB64U(32),
-		UserID: grant.UserID, Account: grant.Account, Expires: expires.Unix(), Perimeter: perimeter}
+		UserID: grant.UserID, Account: grant.Account, Expires: expires.Unix(), Relay: true}
 	if progress.Verify != nil {
 		progress.Verify(keybundle.LaunchURL(request, targets), keybundle.ConfirmationCode(keybundle.CanonicalRequest(request, targets)))
 	}
-	relay := "https://" + domain + keySyncRelayPath + request.Request
+	client := controlplane.New(targets.APIOrigin, s.version, s.http, s.TokenSource(grant))
 	var pending error
 	for {
 		select {
@@ -113,7 +112,7 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 			return fmt.Errorf("signed in, but key sync did not complete: %w; run `tinfoil login --remote --sync` to try again", cmp.Or(pending, context.Cause(ctx)))
 		case <-time.After(keySyncPoll):
 		}
-		payload, err := s.collectKeySync(ctx, relay)
+		payload, err := client.TakeKeySync(ctx, request.Request)
 		if err != nil {
 			pending = err
 			continue
@@ -125,22 +124,4 @@ func (s *Service) RelayKeySync(ctx context.Context, grant *Grant, perimeter, dom
 		defer clear(envelope.DEK)
 		return (&loginCeremony{service: s, ctx: ctx, grant: grant, targets: targets}).saveSyncedKey(envelope)
 	}
-}
-
-// collectKeySync returns the sealed keys, or why they have not arrived yet.
-func (s *Service) collectKeySync(ctx context.Context, relay string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relay, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := s.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the Perimeter answered %s", resp.Status)
-	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, keybundle.MaxKeySyncPayloadChars+1))
-	return string(payload), err
 }
