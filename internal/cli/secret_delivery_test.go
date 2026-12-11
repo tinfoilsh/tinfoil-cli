@@ -80,9 +80,9 @@ func TestSecretDeliveryPlanOutput(t *testing.T) {
 						}
 					}))
 					defer server.Close()
-					args := []string{"container", "update", testContainerID, "--no-wait"}
+					args := []string{"container", "update", testContainerID, "--no-wait", "--yes"}
 					if project {
-						args = []string{"project", "update", "acme/app", "--tag", "v2"}
+						args = []string{"project", "update", "acme/app", "--tag", "v2", "--yes"}
 					}
 					cmd := consentCLIProcess(t, server.URL, append(args, "-o", format)...)
 					var stderr bytes.Buffer
@@ -432,7 +432,7 @@ func TestSecretDeliveryOptionalMetadataDoesNotCauseReconfirmation(t *testing.T) 
 				io.WriteString(w, `{"id":"`+testContainerID+`","status":"running"}`)
 			}))
 			defer server.Close()
-			out, err := consentCLIProcess(t, server.URL, "container", "update", testContainerID, "--no-wait").CombinedOutput()
+			out, err := consentCLIProcess(t, server.URL, "container", "update", testContainerID, "--no-wait", "--yes").CombinedOutput()
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil || updates != 1 || plans != 2 || strings.Contains(string(out), "fresh confirmation") {
@@ -525,7 +525,7 @@ func TestPrivateMigrationRequiresExplicitClearing(t *testing.T) {
 				io.WriteString(w, `{"id":"`+testContainerID+`","status":"running"}`)
 			}))
 			defer server.Close()
-			args := []string{"container", "update", testContainerID, "--tag", "v2", "--no-wait"}
+			args := []string{"container", "update", testContainerID, "--tag", "v2", "--no-wait", "--yes"}
 			if flag != "" {
 				args = append(args, flag)
 			}

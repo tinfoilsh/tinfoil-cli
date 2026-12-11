@@ -83,6 +83,7 @@ type containerMetricsOptions struct {
 }
 
 type containerUpdateOptions struct {
+	updateBlueGreen         bool
 	updateCustomDomain      string
 	updateDebug             string
 	updateDryRun            bool
@@ -117,6 +118,8 @@ type httpPostOptions struct {
 
 type identityOptions struct {
 	attestSSHIdentity string
+	// bunkerOwner is the owner key a member was given for the bunker it logs in to.
+	bunkerOwner string
 }
 
 type modelListOptions struct {
@@ -215,7 +218,7 @@ type connectionDependencies struct {
 	proxyClient           func(context.Context, string, verify.Pin) (*http.Client, error)
 	serveProxy            func(string, http.Handler) error
 	verifySandboxEvidence sandboxEvidenceVerifier
-	verifyRelease         func(row containerView) error
+	verifyRelease         func(streams commandIO, row containerView, custom bool) error
 }
 
 type commandDependencies struct {

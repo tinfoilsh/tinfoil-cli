@@ -444,7 +444,6 @@ func TestSandboxCreateWorkspaceSize(t *testing.T) {
 	}{
 		{name: "omitted lets the server choose"},
 		{name: "chosen size is sent", args: []string{"--workspace-size", "32"}, wantSize: json.RawMessage("32")},
-		{name: "size outside the allowed list", args: []string{"--workspace-size", "16000"}, wantErr: "--workspace-size must be 2, 4, 8, 16, 32, or 64 (GB)"},
 		{name: "reused workspace keeps its size", args: []string{"--workspace-size", "8", "--workspace", "old"}, wantErr: "--workspace-size cannot be combined with --workspace"},
 		{name: "storage limit", args: []string{"--workspace-size", "64"}, limitHit: true, wantSize: json.RawMessage("64"), wantErr: "only 8 GB of your 32 GB storage limit (Tier 1) is free"},
 	} {

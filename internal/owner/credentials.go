@@ -61,7 +61,7 @@ func (s *Service) newMKSession(cp *controlplane.Client, scope Scope) (*mkSession
 func (s *Service) PrepareResourceKeys(ctx context.Context, cp *controlplane.Client, scope Scope, kind string) (string, error) {
 	mk, err := s.newMKSession(cp, scope)
 	if err != nil {
-		return "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+		return "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, map[string]string{"monitor": "perimeter", "sandbox": "bunker"}[kind])
 	}
 	key := newResourceKey(kind)
 	defer clear(key.OwnerSeed)
@@ -206,6 +206,7 @@ type resourceKeys struct {
 	mk                  *mkSession
 	keyID               string
 	umkPath             string
+	member              bool
 }
 
 func (k *resourceKeys) close() {
@@ -222,9 +223,13 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 	if _, err := measuredOwner(owner); err != nil {
 		return nil, err
 	}
-	keys := &resourceKeys{service: s, mode: row.OwnerKeyMode}
+	mode, err := s.custody(ctx, cp, scope, row, owner)
+	if err != nil {
+		return nil, err
+	}
+	keys := &resourceKeys{service: s, mode: mode}
 	label := map[string]string{"monitor": "Perimeter", "sandbox": "bunker"}[kind]
-	switch row.OwnerKeyMode {
+	switch mode {
 	case "tmk":
 		mk, err := s.newMKSession(cp, scope)
 		if err != nil {
@@ -290,6 +295,52 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 		return keys, nil
 	}
 	return nil, fmt.Errorf("%s has no supported owner key custody; recreate it", row.Name)
+}
+
+// A member's key is one it joined the Perimeter with on the web; its unlock key opens only an admin's slot.
+func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope Scope, id, owner string) (*resourceKeys, error) {
+	mk, err := s.newMKSession(cp, scope)
+	if err != nil {
+		return nil, err
+	}
+	_, p, err := mk.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r := findKey(p, func(r *mkResource) bool {
+		return r.Kind == "monitor" && r.Binding != nil && r.Binding.Account == scope.Account() && r.Binding.ContainerID == id && r.Binding.Owner != nil && *r.Binding.Owner == owner
+	})
+	if r == nil {
+		return nil, NoLocalKeys("you have not joined this Perimeter")
+	}
+	keys := &resourceKeys{service: s, mode: "tmk", member: true, ownerSeed: bytes.Clone(r.OwnerSeed), storageKey: bytes.Clone(r.StorageKey)}
+	if keys.ownerPrivate, err = keybundle.OwnerKey(keys.ownerSeed); err != nil {
+		return nil, err
+	}
+	keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate)
+	return keys, err
+}
+
+// Controlplane records no custody for a bunker deployed from its own config, so its measured owner key decides.
+func (s *Service) custody(ctx context.Context, cp *controlplane.Client, scope Scope, row controlplane.Container, owner string) (string, error) {
+	if row.OwnerKeyMode != "" {
+		return row.OwnerKeyMode, nil
+	}
+	mk, err := s.newMKSession(cp, scope)
+	if errors.As(err, new(NoLocalKeys)) {
+		return "umk", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	_, p, err := mk.load(ctx)
+	if err != nil {
+		return "", err
+	}
+	if findKey(p, func(r *mkResource) bool { return r.OwnerPublicKey == owner }) == nil {
+		return "umk", nil
+	}
+	return "tmk", nil
 }
 
 type umkRecord struct {

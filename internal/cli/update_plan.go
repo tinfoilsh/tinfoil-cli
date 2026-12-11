@@ -16,10 +16,13 @@ const (
 )
 
 type plannedResources struct {
-	Tag      string `json:"tag"`
-	CPUs     int    `json:"cpus"`
-	MemoryMB *int   `json:"memory_mb"`
-	GPUs     int    `json:"gpus"`
+	Tag string `json:"tag"`
+	// ConfigDigest is set for an instance launched from a config instead of a
+	// repository tag.
+	ConfigDigest string `json:"config_digest,omitempty"`
+	CPUs         int    `json:"cpus"`
+	MemoryMB     *int   `json:"memory_mb"`
+	GPUs         int    `json:"gpus"`
 }
 
 type plannedNameChanges struct {
@@ -74,7 +77,7 @@ type projectUpdatePlan struct {
 }
 
 func (plan updatePlan) validate(id string) error {
-	if !plan.ReadOnly || plan.InstanceID != id || plan.Target.Tag == "" ||
+	if !plan.ReadOnly || plan.InstanceID != id || plan.Target.Tag == "" && plan.Target.ConfigDigest == "" ||
 		(plan.UpdateStrategy != updateStrategyBlueGreen && plan.UpdateStrategy != updateStrategyReplace) ||
 		(plan.HoldSource != "project" && plan.HoldSource != "request") ||
 		plan.DowntimeRequired != (plan.UpdateStrategy == updateStrategyReplace) {
@@ -99,6 +102,14 @@ func planContainerUpdate(client *cpClient, id string, body map[string]any) (upda
 	// A controlplane that predates moves would plan an in-place update.
 	if host, moving := body["host_name"].(string); moving && plan.TargetHostName != host {
 		return updateReview{}, fmt.Errorf("the update plan does not move the container to %s; no update was sent", host)
+	}
+	// A controlplane that predates these requests would replace the container
+	// or restart the config it already runs.
+	if body["update_strategy"] == updateStrategyBlueGreen && plan.UpdateStrategy != updateStrategyBlueGreen {
+		return updateReview{}, fmt.Errorf("the update plan replaces the container instead of starting its new version next to it; no update was sent")
+	}
+	if config, sent := body["config"].([]byte); sent && plan.Target.ConfigDigest != storageHash(config) {
+		return updateReview{}, fmt.Errorf("the update plan does not run the given config; no update was sent")
 	}
 	if err := plan.validate(id); err != nil {
 		return updateReview{}, err
@@ -164,7 +175,7 @@ func (review updateReview) render(streams commandIO, outputOpts *outputOptions) 
 		return json.NewEncoder(streams.err).Encode(review.plans[0])
 	}
 	if response := review.project; response != nil {
-		fmt.Fprintf(streams.err, "Project plan (read-only): %d eligible, %d skipped, %d failed\n", response.EligibleCount, response.SkippedCount, response.FailedCount)
+		fmt.Fprintf(streams.err, "Project plan: %d eligible, %d skipped, %d failed\n", response.EligibleCount, response.SkippedCount, response.FailedCount)
 		fmt.Fprintf(streams.err, "GitHub latest release: %s\n", displayNames([]string{response.LatestReleaseTag}))
 		for _, result := range response.Results {
 			if result.Plan != nil {
@@ -242,11 +253,17 @@ func sortedPlanNames(names []string) []string {
 }
 
 func renderUpdatePlan(out io.Writer, plan updatePlan) {
-	fmt.Fprintf(out, "Update plan (read-only): %s (%s)\n", plan.Name, plan.InstanceID)
-	fmt.Fprintf(out, "  Tag: %s -> %s\n  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.Tag, plan.Target.Tag, plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
+	fmt.Fprintf(out, "Update plan: %s (%s)\n", plan.Name, plan.InstanceID)
+	if plan.Target.Tag != "" {
+		fmt.Fprintf(out, "  Tag: %s -> %s\n", plan.Current.Tag, plan.Target.Tag)
+	}
+	if plan.Target.ConfigDigest != "" {
+		fmt.Fprintf(out, "  Config: sha256:%s -> sha256:%s\n", plan.Current.ConfigDigest, plan.Target.ConfigDigest)
+	}
+	fmt.Fprintf(out, "  CPU: %d -> %d; RAM (MB): %s -> %s; GPU: %d -> %d\n", plan.Current.CPUs, plan.Target.CPUs, plannedMemory(plan.Current.MemoryMB), plannedMemory(plan.Target.MemoryMB), plan.Current.GPUs, plan.Target.GPUs)
 	fmt.Fprintf(out, "  Strategy: %s; downtime: %t\n  Hold: %t (source: %s; available: %t)\n  Volume data: %s\n", plan.UpdateStrategy, plan.DowntimeRequired, plan.Hold, plan.HoldSource, plan.HoldAvailable, plan.VolumeData)
 	if plan.TargetHostName != "" {
-		fmt.Fprintf(out, "  Host: moves to %s; nothing else changes\n", plan.TargetHostName)
+		fmt.Fprintf(out, "  Host: moves to %s\n", plan.TargetHostName)
 	}
 	if plan.SecretDelivery != nil && plan.SecretDelivery.Mode == secretDeliveryPrivateKeyserver {
 		fmt.Fprintln(out, "  Uses current settings, not a historical snapshot; private secret values are fetched by the guest and are not displayed.")
@@ -313,18 +330,19 @@ func confirmUpdatePlans(streams commandIO, plans []updatePlan, yes bool, action 
 			downtime = append(downtime, plan.Name)
 		}
 	}
-	if len(downtime) == 0 && !changed {
-		return nil
-	}
 	if changed {
 		fmt.Fprintln(streams.err, "The reviewed update changed; fresh confirmation is required.")
 	}
 	if len(downtime) > 0 {
 		fmt.Fprintf(streams.err, "This update will cause downtime for: %s. Each instance is unreachable until its replacement is Running.\n", strings.Join(downtime, ", "))
 	}
-	if yes {
-		fmt.Fprintln(streams.err, "Accepting the displayed update plan automatically (--yes).")
-		return nil
+	if !yes {
+		return confirmYes(streams, false, action)
 	}
-	return confirmYes(streams, false, action)
+	// An update without downtime that is approved as reviewed adds nothing to
+	// the plan, so scripted output stays the plan alone.
+	if changed || len(downtime) > 0 {
+		fmt.Fprintln(streams.err, "Accepting the displayed update plan automatically (--yes).")
+	}
+	return nil
 }

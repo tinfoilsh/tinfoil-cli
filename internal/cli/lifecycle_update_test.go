@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,6 +87,7 @@ func TestHoldFlagsSendOmittedTrueAndFalse(t *testing.T) {
 				defer server.Close()
 				configureContainerPromotionTest(commandState, t, server.URL)
 				configureProjectCommandTest(commandState, t, server.URL)
+				commandState.containerUpdateOpts.updateYes, commandState.projectUpdateOpts.projectUpdateYes = true, true
 				commandState.projectUpdateOpts.projectUpdateTag = "v2"
 				flagName, wireName := "hold", "hold"
 				identifier := testContainerID
@@ -143,7 +145,7 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 			wantPosts           int
 			wantErr             string
 		}{
-			{name: "target 8GPU requires explicit confirmation", status: 409, wantPosts: 1, wantErr: "requires interactive confirmation"},
+			{name: "blue/green plan requires explicit confirmation", status: 409, wantPosts: 0, wantErr: "requires interactive confirmation"},
 			{name: "target 8GPU with yes", yes: true, status: 409, wantPosts: 2},
 			{name: "mixed current replace and target 8GPU", yes: true, currentReplace: true, status: 409, wantPosts: 2},
 			{name: "yes cannot loop", yes: true, status: 409, repeat: true, wantPosts: 2, wantErr: "target requires replacement"},
@@ -226,8 +228,10 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 				if posts != tt.wantPosts {
 					t.Fatalf("posts = %d, want %d", posts, tt.wantPosts)
 				}
-				if _, ok := bodies[0]["confirm_downtime"]; ok {
-					t.Fatal("target preflight must be unconfirmed")
+				if posts > 0 {
+					if _, ok := bodies[0]["confirm_downtime"]; ok {
+						t.Fatal("target preflight must be unconfirmed")
+					}
 				}
 				if posts == 2 && bodies[1]["confirm_downtime"] != true {
 					t.Fatal("retry must confirm downtime")
@@ -237,7 +241,7 @@ func TestUpdateTargetDowntimeConfirmation(t *testing.T) {
 						t.Fatalf("lost target tag: %v", body)
 					}
 				}
-				if tt.status == 409 && tt.response == "" {
+				if tt.status == 409 && tt.response == "" && posts > 0 {
 					wants := []string{"app", "downtime", "unreachable"}
 					for _, want := range wants {
 						if !strings.Contains(string(out), want) {
@@ -313,6 +317,7 @@ func TestChangedTagCanAllowHeldBlueGreenUpdate(t *testing.T) {
 			defer server.Close()
 			configureContainerPromotionTest(commandState, t, server.URL)
 			configureProjectCommandTest(commandState, t, server.URL)
+			commandState.containerUpdateOpts.updateYes, commandState.projectUpdateOpts.projectUpdateYes = true, true
 			commandState.containerUpdateOpts.updateTag, commandState.projectUpdateOpts.projectUpdateTag = "v2-no-mounts", "v2-no-mounts"
 			commandState.containerUpdateOpts.updateHold, commandState.projectUpdateOpts.projectUpdateHold = "true", "true"
 			commandState.containerUpdateCmd.Flags().Lookup("tag").Changed = true
@@ -379,7 +384,7 @@ func TestKnownReplaceConfirmationDoesNotRetryAgain(t *testing.T) {
 	}
 }
 
-func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
+func TestUpdateHostMovesRunningContainer(t *testing.T) {
 	// A move is an update candidate like any other, so it is followed until
 	// the candidate takes over rather than reported as finished at once.
 	moveInFlight := `{"id":"` + testContainerID + `","name":"app","status":"running","current_tag":"v1","tinfoild_deployment_id":"old","host_name":"host-a",` +
@@ -407,13 +412,15 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 		name        string
 		host        string
 		withTag     bool
+		withDebug   bool
 		planLacks   bool
 		wantErr     string
 		wantPlans   int
 		wantUpdates int
 	}{
 		{name: "moves with nothing but the host", host: "host-b", wantPlans: 2, wantUpdates: 1},
-		{name: "refuses another change in the same command", host: "host-b", withTag: true, wantErr: "cannot be combined with --tag"},
+		{name: "takes a new version along", host: "host-b", withTag: true, wantPlans: 2, wantUpdates: 1},
+		{name: "refuses --debug in the same command", host: "host-b", withDebug: true, wantErr: "cannot be combined with --debug"},
 		{name: "refuses the host it is already on", host: "host-a", wantErr: "already on host host-a"},
 		{name: "refuses a plan that does not move it", host: "host-b", planLacks: true, wantErr: "does not move the container to host-b", wantPlans: 1},
 	} {
@@ -448,9 +455,15 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 			commandState.outputOpts.outputFormat = "table"
 			commandState.containerUpdateOpts.updateHost = tt.host
 			commandState.containerUpdateCmd.Flags().Lookup("host").Changed = true
+			wantSent := map[string]any{"host_name": "host-b"}
 			if tt.withTag {
 				commandState.containerUpdateOpts.updateTag = "v2"
 				commandState.containerUpdateCmd.Flags().Lookup("tag").Changed = true
+				wantSent["tag"] = "v2"
+			}
+			if tt.withDebug {
+				commandState.containerUpdateOpts.updateDebug = "true"
+				commandState.containerUpdateCmd.Flags().Lookup("debug").Changed = true
 			}
 			var stdout []byte
 			_, err := captureTestStderr(func() error {
@@ -467,8 +480,8 @@ func TestUpdateHostMovesRunningContainerOnItsOwn(t *testing.T) {
 				t.Fatalf("plans/updates = %d/%d, want %d/%d", plans, len(updates), tt.wantPlans, tt.wantUpdates)
 			}
 			if tt.wantUpdates == 1 {
-				if len(updates[0]) != 1 || updates[0]["host_name"] != "host-b" {
-					t.Fatalf("move sent %v, want only the host", updates[0])
+				if !maps.Equal(updates[0], wantSent) {
+					t.Fatalf("move sent %v, want %v", updates[0], wantSent)
 				}
 				if !strings.Contains(string(stdout), "Moving to:    host-b (") {
 					t.Fatalf("output does not show the move: %s", stdout)
@@ -528,6 +541,56 @@ func TestUpdateDryRunShowsThePlanWithoutUpdating(t *testing.T) {
 			}
 			if sent := strings.Contains(string(stderr), "Dry run: no update was sent for app."); sent != (tt.wantErr == "") {
 				t.Fatalf("dry-run notice shown = %v: %s", sent, stderr)
+			}
+		})
+	}
+}
+
+// A controlplane that does not know the request would plan a replacement, and
+// --yes would then confirm its downtime.
+func TestUpdateBlueGreenRefusesAPlanThatReplaces(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		planned     string
+		wantErr     string
+		wantUpdates int
+	}{
+		{name: "plan starts the new version next to it", planned: updateStrategyBlueGreen, wantUpdates: 1},
+		{name: "plan replaces it", planned: updateStrategyReplace, wantErr: "replaces the container instead of starting its new version next to it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commandState := newCommandFixture()
+			var updates []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/"+testContainerID:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","gpus":4,"update_strategy":"replace"}`)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					writeTestUpdatePlan(t, w, r, testContainerID, "", tt.planned)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/update"):
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					updates = append(updates, body)
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","gpus":4,"update_deployment_id":"candidate","update_status":"deploying","update_type":"blue_green"}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+			_, err := captureTestStdout(func() error {
+				return executeLifecycleCLI(commandState, t, "container", "update", testContainerID, "--tag", "v2", "--blue-green", "--yes", "--no-wait")
+			})
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("error = %v, want %q", err, tt.wantErr)
+			}
+			if len(updates) != tt.wantUpdates {
+				t.Fatalf("updates = %d, want %d", len(updates), tt.wantUpdates)
+			}
+			if tt.wantUpdates == 1 && updates[0]["update_strategy"] != updateStrategyBlueGreen {
+				t.Fatalf("update sent %v, want the blue_green strategy", updates[0])
 			}
 		})
 	}

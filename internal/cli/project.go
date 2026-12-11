@@ -205,7 +205,7 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 		nil,
 		"Instance ID to update; may be repeated (default: all running)",
 	)
-	projectUpdateCmd.Flags().BoolVar(&projectUpdateOpts.projectUpdateYes, "yes", false, "Approve the update plan, including any downtime")
+	projectUpdateCmd.Flags().BoolVar(&projectUpdateOpts.projectUpdateYes, "yes", false, "Approve the update plan without prompting")
 	projectUpdateCmd.MarkFlagsMutuallyExclusive("tag", "revision")
 	projectUpdateCmd.MarkFlagsOneRequired("tag", "revision")
 	return projectUpdateCmd

@@ -165,10 +165,10 @@ func printChangedContainerConnections(out io.Writer, initial, final containerVie
 
 func containerConnectionGuidance(c containerView, review bool) string {
 	if !c.Debug && !review {
-		switch c.Repo {
-		case defaultSandboxRepo:
+		switch {
+		case isSandboxRow(c):
 			return fmt.Sprintf("Connect: tinfoil attest-ssh %s --install && ssh %s\n", shellQuote(c.Name), shellQuote(c.Name))
-		case monitorRepo:
+		case c.Repo == monitorRepo:
 			return fmt.Sprintf("Open: tinfoil perimeter open %s\n", shellQuote(c.Name))
 		}
 	}

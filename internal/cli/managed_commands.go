@@ -21,21 +21,21 @@ import (
 
 const managedKindAnnotation = "managed-kind"
 
-func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, group *cobra.Command) {
+func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, rootOpts *rootOptions, group *cobra.Command) {
 	if group.Name() == "perimeter" {
-		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, "perimeter", "start")
+		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, "perimeter", "start")
 		start.Short = "Start a stopped or failed Perimeter"
 		group.AddCommand(start, newMonitorStopCmd(newScope, outputOpts), newMonitorDeleteCmd(newScope))
 	}
 	group.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	group.PersistentFlags().StringVar(&identityOpts.attestSSHIdentity, "identity", "", "Owner SSH identity file")
-	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "update")
+	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "update")
 	update.Long = "Review and apply a release update, switching traffic automatically. The shared update plan and downtime confirmation still apply, including with --no-wait."
-	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "metrics")
+	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "metrics")
 	group.AddCommand(update, metrics, newManagedCreateCmd(pollingOpts, newScope, identityOpts, outputOpts, &waitOptions{}, group.Name()))
 }
 
-func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, kind, name string) *cobra.Command {
+func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, rootOpts *rootOptions, kind, name string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: name + " [id|name]", Args: cobra.ExactArgs(1),
 		Annotations: map[string]string{managedKindAnnotation: kind},
@@ -52,10 +52,10 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 		opts := &containerUpdateOptions{}
 		cmd.Short = "Update a running " + kind + " to a new tag or configuration"
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, wait, cmd, args)
+			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, rootOpts, wait, cmd, args)
 		}
 		cmd.Flags().StringVar(&opts.updateTag, "tag", "", "Release tag to update to")
-		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan, including any downtime")
+		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan without prompting")
 	case "metrics":
 		opts := &containerMetricsOptions{}
 		cmd.Short = "Show " + kind + " resource metrics"
@@ -71,7 +71,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 }
 
 func checkManagedKind(kind string, row containerView) error {
-	if kind != "" && (row.Repo != managedRepo(kind) || row.Debug) {
+	if kind != "" && (row.Repo != managedRepo(kind) && (kind != "bunker" || !isSandboxRow(row)) || row.Debug) {
 		return fmt.Errorf("%s is not a production %s", row.Name, kind)
 	}
 	return nil
@@ -101,7 +101,7 @@ func resolveOwnMonitor(scope accountScope, client *cpClient, identifier string) 
 		return nil, nil, err
 	}
 	sandboxes := slices.DeleteFunc(rows, func(row containerView) bool {
-		return row.Repo != defaultSandboxRepo || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
+		return !isSandboxRow(row) || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
 	})
 	return monitor, sandboxes, nil
 }
@@ -199,8 +199,8 @@ func newMonitorDeleteCmd(newScope scopeClientFactory) *cobra.Command {
 }
 
 func newManagedCreateCmd(pollingOpts *pollingOptions, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, waitOpts *waitOptions, kind string) *cobra.Command {
-	var tag, publicKey, monitor, workspace string
-	var workspaceSize int
+	var tag, publicKey, monitor, workspace, host string
+	var workspaceSize, cpus, memoryGB, gpus int
 	var noPerimeter bool
 	cmd := &cobra.Command{
 		Use: "create NAME", Short: "Create a confidential " + kind + " and follow its deployment", Args: cobra.ExactArgs(1),
@@ -213,9 +213,6 @@ with those, storage keys are created on first open and kept only on that machine
 			sizeChosen := cmd.Flags().Changed("workspace-size")
 			if sizeChosen && workspace != "" {
 				return errors.New("--workspace-size cannot be combined with --workspace; a reused workspace keeps its size")
-			}
-			if sizeChosen && !slices.Contains(sandboxWorkspaceSizesGB, workspaceSize) {
-				return fmt.Errorf("--workspace-size must be %s (GB)", workspaceSizeChoices(""))
 			}
 			scope, client, err := newScope(commandStreams(cmd))
 			if err != nil {
@@ -238,7 +235,7 @@ with those, storage keys are created on first open and kept only on that machine
 					body["network_policy"] = sandboxNetworkPolicy(selected.ID)
 					fmt.Fprintf(cmd.ErrOrStderr(), "Perimeter: %s (%s). Service access requires it to be running and unlocked.\n", selected.Name, statusLabel(selected.Status))
 				}
-				variables["SANDBOX_INSTANCE_ID"] = uuid.NewString()
+				variables[sandboxInstanceEnv] = uuid.NewString()
 				if workspace != "" {
 					volume, err := lookupSandboxWorkspace(client, workspace)
 					if err != nil {
@@ -251,6 +248,18 @@ with those, storage keys are created on first open and kept only on that machine
 				}
 				if sizeChosen {
 					body["workspace_size_gb"] = workspaceSize
+				}
+				if host != "" {
+					body["host_name"] = host
+				}
+				if cmd.Flags().Changed("cpus") {
+					body["cpus"] = cpus
+				}
+				if cmd.Flags().Changed("memory") {
+					body["memory_mb"] = memoryGB * mbPerGB
+				}
+				if cmd.Flags().Changed("gpus") {
+					body["gpus"] = gpus
 				}
 			} else {
 				body["object_storage"] = map[string]any{}
@@ -279,7 +288,11 @@ with those, storage keys are created on first open and kept only on that machine
 		cmd.Flags().BoolVar(&noPerimeter, "no-perimeter", false, "Create without a Perimeter; its traffic is not tunneled and Perimeter services are unavailable")
 		cmd.MarkFlagsMutuallyExclusive("perimeter", "no-perimeter")
 		cmd.Flags().StringVar(&workspace, "workspace", "", "Reuse an unattached workspace volume by name or ID")
-		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
+		cmd.Flags().StringVar(&host, "host", "", "Run on this host, such as the one holding a volume to attach later")
+		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB (default %d)", defaultWorkspaceSizeGB))
+		cmd.Flags().IntVar(&cpus, "cpus", 0, "vCPUs, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&memoryGB, "memory", 0, "Memory in GB, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&gpus, "gpus", 0, "GPUs, from the counts Tinfoil allows your organization (default: the release's)")
 	}
 	return cmd
 }
@@ -318,7 +331,7 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 	if !userKeys {
 		service, err := ownerService(streams, identityOpts, client)
 		if err != nil {
-			return "", "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+			return "", "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, kind)
 		}
 		public, err := service.PrepareResourceKeys(ctx, client.transport(), owner.Scope(scope), map[string]string{"perimeter": "monitor", "bunker": "sandbox"}[kind])
 		if err != nil {

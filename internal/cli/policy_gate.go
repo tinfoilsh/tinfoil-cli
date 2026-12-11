@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -215,6 +216,29 @@ cross-check it against your own build or deploy records if unsure.
 	default:
 		return false, nil
 	}
+}
+
+// approveConfig requires a bunker config Tinfoil did not render to be in the trust
+// file, recording it once the owner pastes the digest the prompt never shows.
+func approveConfig(streams commandIO, name, digest string) error {
+	config := "sha256:" + digest
+	policy, err := loadConnectionPolicy()
+	if err != nil || slices.Contains(policy.Configs, config) {
+		return err
+	}
+	if policy.Mode == policyModeFrozen || !term.IsTerminal(int(streamFD(streams.in))) {
+		return fmt.Errorf("%s runs a config Tinfoil did not render\nAdd the digest \"tinfoil container config FILE\" prints for it to the configs section of %s after checking it", name, policy.Path())
+	}
+	fmt.Fprintf(streams.err, "%s runs a config Tinfoil did not render.\n%s ", valueText(name), askText("Paste the digest \"tinfoil container config FILE\" prints for it to approve it:"))
+	scanner := bufio.NewScanner(streams.in)
+	if !scanner.Scan() || !strings.HasSuffix(strings.TrimSpace(scanner.Text()), digest) {
+		return fmt.Errorf("refusing %s: that is not the digest of the config it runs", name)
+	}
+	if err := policy.ApproveConfig(config); err != nil {
+		return fmt.Errorf("recording %s: %w", config, err)
+	}
+	fmt.Fprintf(streams.err, "Recorded %s in %s\n", config, policy.Path())
+	return nil
 }
 
 func namespaceName(pin verify.Pin) string {

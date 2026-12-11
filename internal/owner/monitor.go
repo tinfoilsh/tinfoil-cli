@@ -72,7 +72,11 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		}
 	}()
 	binding := mkBinding{Account: scope.Account(), ContainerID: row.ID}
-	if m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true); err != nil {
+	// A UMK Perimeter's owner never needs the synced bundle, so no bundle failure may stop them.
+	if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv]); errors.As(err, new(NoLocalKeys)) || err != nil && row.OwnerKeyMode == "umk" {
+		m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if _, err := UpdateProfile(dir, func(p *Profile) error {
@@ -119,6 +123,11 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 }
 
 func (m *Monitor) open(ctx context.Context, name, owner string, binding mkBinding, restoreDevice bool) error {
+	// Only the owner learns whether the Perimeter has saved state, and a member's unlock key is already in its bundle.
+	if m.keys.member {
+		m.service.notify(MonitorUnlocking, name)
+		return m.unlock(false)
+	}
 	var health struct {
 		State string `json:"state"`
 	}
@@ -308,9 +317,9 @@ func (m *Monitor) Close() { m.close() }
 // Address is the Perimeter's SSH endpoint.
 func (m *Monitor) Address() string { return m.address }
 
-func (m *Monitor) ValidateSandboxCustody(row controlplane.Container) error {
-	if m.keys.mode == "umk" && row.OwnerKeyMode == "tmk" {
-		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", row.Name)
+func (m *Monitor) ValidateSandboxCustody(name, mode string) error {
+	if m.keys.mode == "umk" && mode == "tmk" {
+		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", name)
 	}
 	return nil
 }
