@@ -14,16 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func writeTestRegistryConfig(t *testing.T) (string, string) {
+// writeTestRegistryConfig writes a YAML config and returns its path with the
+// JSON form the registry stores, encoded as a request carries it, and its digest.
+func writeTestRegistryConfig(t *testing.T) (path, encoded, digest string) {
 	t.Helper()
-	config := []byte("cvm-version: 0.15.8\n")
-	path := filepath.Join(t.TempDir(), "tinfoil-config.yml")
-	require.NoError(t, os.WriteFile(path, config, 0600))
-	return path, base64.StdEncoding.EncodeToString(config)
+	path = filepath.Join(t.TempDir(), "tinfoil-config.yml")
+	require.NoError(t, os.WriteFile(path, []byte(yamlConfigFixture(jsonConfigVersion)), 0600))
+	stored := []byte(jsonConfigFixture(jsonConfigVersion))
+	return path, base64.StdEncoding.EncodeToString(stored), storageHash(stored)
 }
 
 func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
-	path, encoded := writeTestRegistryConfig(t)
+	path, encoded, digest := writeTestRegistryConfig(t)
 	for _, test := range []struct {
 		name    string
 		flags   []string
@@ -44,7 +46,7 @@ func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
 				}
 				assert.Equal(t, test.want, body)
 				w.WriteHeader(http.StatusAccepted)
-				json.NewEncoder(w).Encode(map[string]any{"name": body["name"], "digest": registryConfigDigest, "private": test.private, "auto_renew": true, "approved": true})
+				json.NewEncoder(w).Encode(map[string]any{"name": body["name"], "digest": digest, "private": test.private, "auto_renew": true, "approved": true})
 			})
 			var out bytes.Buffer
 			root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
@@ -55,27 +57,32 @@ func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
 			if test.private {
 				visibility = "private"
 			}
-			require.Contains(t, out.String(), "Published /acme/app/v1.2.3\nDigest:     sha256:"+registryConfigDigest+"\nVisibility: "+visibility+"\n")
+			require.Contains(t, out.String(), "Published /acme/app/v1.2.3\nDigest:     sha256:"+digest+"\nVisibility: "+visibility+"\n")
 		})
 	}
 }
 
 func TestConfigPublishReportsARefusal(t *testing.T) {
 	t.Setenv(envNoUpdateCheck, "1")
-	path, _ := writeTestRegistryConfig(t)
+	path, _, _ := writeTestRegistryConfig(t)
 	const unscopedKey = "config registry changes require an admin key scoped to the action"
 	for _, test := range []struct {
 		name, project, want string
-		requests            int
+		requests, status    int
 	}{
-		{name: "from the registry", project: "acme/app", want: unscopedKey, requests: 1},
+		{name: "from the registry", project: "acme/app", want: unscopedKey, requests: 1, status: http.StatusForbidden},
 		{name: "of a name without a project", project: "acme", want: `invalid config identity "/acme"`},
+		{name: "of another config than the one sent", project: "acme/app", want: "the registry stored sha256:" + registryConfigDigest, requests: 1, status: http.StatusAccepted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			requests := 0
 			commandAPI(t, func(w http.ResponseWriter, _ *http.Request) {
 				requests++
-				w.WriteHeader(http.StatusForbidden)
+				w.WriteHeader(test.status)
+				if test.status == http.StatusAccepted {
+					json.NewEncoder(w).Encode(map[string]any{"name": "/acme/app/v1.2.3", "digest": registryConfigDigest})
+					return
+				}
 				json.NewEncoder(w).Encode(map[string]string{"error": unscopedKey, "code": "FORBIDDEN"})
 			})
 			var out, stderr bytes.Buffer

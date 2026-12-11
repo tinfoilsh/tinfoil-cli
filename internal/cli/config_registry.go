@@ -82,7 +82,16 @@ func newConfigPublishCommand(newClient authenticatedClientFactory, outputOpts *o
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"name": name, "config": config.Bytes()}
+			data := config.Bytes()
+			// The registry stores the JSON config, so that is what gets sent and checked.
+			translated, stored, err := jsonConfig(data)
+			if err != nil {
+				return fmt.Errorf("invalid config %s: %w", args[0], err)
+			}
+			if stored {
+				data = translated
+			}
+			body := map[string]any{"name": name, "config": data}
 			if configPublishOpts.publishPublic {
 				body["visibility"] = configVisibilityPublic
 			}
@@ -98,12 +107,15 @@ func newConfigPublishCommand(newClient authenticatedClientFactory, outputOpts *o
 			if _, err := client.do("POST", configRevisionsPath, nil, body, &raw); err != nil {
 				return err
 			}
-			if outputOpts.outputFormat == "json" {
-				return printJSON(commandStreams(cmd), raw)
-			}
 			var revision configRevision
 			if err := json.Unmarshal(raw, &revision); err != nil {
 				return fmt.Errorf("decoding revision: %w", err)
+			}
+			if sent := storageHash(data); stored && revision.Digest != sent {
+				return fmt.Errorf("the registry stored sha256:%s, not the config sent, sha256:%s", revision.Digest, sent)
+			}
+			if outputOpts.outputFormat == "json" {
+				return printJSON(commandStreams(cmd), raw)
 			}
 			out := commandStreams(cmd).out
 			fmt.Fprintf(out, "Published %s\n", revision.Name)
