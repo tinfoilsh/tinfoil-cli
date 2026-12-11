@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -599,9 +600,11 @@ func TestUpdateBlueGreenRefusesAPlanThatReplaces(t *testing.T) {
 func TestRevisionIsSentUnderTheNameTheConfigSourceUses(t *testing.T) {
 	for _, tt := range []struct {
 		name, source, field, wantErr string
+		release                      bool
 		args                         []string
 	}{
 		{name: "registry container", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
+		{name: "container built from a release", source: containerSourceRegistry, release: true, field: "tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
 		{name: "GitHub container", source: containerSourceGitHub, field: "tag", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
 		{name: "registry container with a tag", source: containerSourceRegistry, wantErr: "use --revision instead of --tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
 		{name: "registry container moving to another host", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--revision", "v2", "--host", "host-b", "--dry-run"}},
@@ -617,7 +620,7 @@ func TestRevisionIsSentUnderTheNameTheConfigSourceUses(t *testing.T) {
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/projects"):
 					io.WriteString(w, `[{"id":"project-1","repo":"acme/app","source":"`+tt.source+`"}]`)
 				case r.Method == http.MethodGet:
-					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","update_strategy":"`+updateStrategyBlueGreen+`"}`)
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","supports_version_change":`+strconv.FormatBool(tt.release)+`,"update_strategy":"`+updateStrategyBlueGreen+`"}`)
 				case strings.HasSuffix(r.URL.Path, "/update/plan"):
 					data, _ := io.ReadAll(r.Body)
 					var body map[string]any

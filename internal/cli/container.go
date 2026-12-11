@@ -820,8 +820,9 @@ var moveExclusiveFlags = []string{"debug", "hold", "custom-domain"}
 
 // setLifecycleVersion sends the requested version under the name the
 // container's config source uses: revision for a registry config, tag otherwise.
+// A bunker or Perimeter is built from a release, so its version stays a tag.
 func setLifecycleVersion(body map[string]any, revision string, c containerView) error {
-	registry := c.Source == containerSourceRegistry
+	registry := c.Source == containerSourceRegistry && !c.SupportsVersionChange
 	if registry && body["tag"] != nil {
 		return fmt.Errorf("use --revision instead of --tag for registry configs")
 	}
