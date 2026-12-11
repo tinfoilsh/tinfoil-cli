@@ -604,6 +604,7 @@ func TestRevisionIsSentUnderTheNameTheConfigSourceUses(t *testing.T) {
 		{name: "registry container", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
 		{name: "GitHub container", source: containerSourceGitHub, field: "tag", args: []string{"container", "update", testContainerID, "--revision", "v2", "--dry-run"}},
 		{name: "registry container with a tag", source: containerSourceRegistry, wantErr: "use --revision instead of --tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
+		{name: "registry container moving to another host", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--revision", "v2", "--host", "host-b", "--dry-run"}},
 		{name: "registry project", source: containerSourceRegistry, field: "revision", args: []string{"project", "update", "project-1", "--revision", "v2", "--yes"}},
 		{name: "GitHub project", source: containerSourceGitHub, field: "tag", args: []string{"project", "update", "project-1", "--revision", "v2", "--yes"}},
 		{name: "registry project with a tag", source: containerSourceRegistry, wantErr: "use --revision instead of --tag", args: []string{"project", "update", "project-1", "--tag", "v2", "--yes"}},
