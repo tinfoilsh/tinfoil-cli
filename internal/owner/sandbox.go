@@ -371,17 +371,6 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.keys.grant != nil && status.Volume != "unlocked" {
-		// A locked bunker lists no members, and it lets an admin enroll only as a member.
-		s.service.notify(SandboxUnlocking, name)
-		input := struct {
-			DiskKey         b64u `json:"disk_key"`
-			AllowInitialize bool `json:"allow_initialize"`
-		}{DiskKey: s.keys.storageKey}
-		if err := s.owner.call(ctx, sandboxUnlockPath, input, &status); err != nil {
-			return fmt.Errorf("unlock workspace: %w", err)
-		}
-	}
 	agent := ""
 	if s.keys.monitorIdentitySeed != nil {
 		agent = monitorIdentity(s.keys.monitorIdentitySeed)
