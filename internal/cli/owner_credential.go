@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -114,6 +115,13 @@ type ownerVerifier struct {
 
 func (v ownerVerifier) MonitorHost(domain string, pin verify.Pin) (ssh.PublicKey, error) {
 	return attestedHostKey(v.streams, v.rootOpts, domain, pin, "")
+}
+func (v ownerVerifier) MonitorSession(domain string, pin verify.Pin) ([]byte, error) {
+	input, err := verificationInput(v.rootOpts, pin, "")
+	if err != nil {
+		return nil, err
+	}
+	return connection.AttestedSessionKey(context.Background(), domain, input)
 }
 func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connection.Evidence, error) {
 	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
