@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -16,15 +17,17 @@ const (
 	configVisibilityPublic  = "public"
 	configVisibilityPrivate = "private"
 	configTablePadding      = 2
+	configNoExpiry          = "-"
 )
 
 type configRevision struct {
-	Name           string `json:"name"`
-	Digest         string `json:"digest"`
-	Private        bool   `json:"private"`
-	AutoRenew      bool   `json:"auto_renew"`
-	Approved       bool   `json:"approved"`
-	EndorsementRef string `json:"endorsement_ref"`
+	Name           string     `json:"name"`
+	Digest         string     `json:"digest"`
+	Private        bool       `json:"private"`
+	AutoRenew      bool       `json:"auto_renew"`
+	Approved       bool       `json:"approved"`
+	EndorsementRef string     `json:"endorsement_ref"`
+	ExpiresAt      *time.Time `json:"expires_at"`
 }
 
 func (r configRevision) visibility() string {
@@ -34,14 +37,23 @@ func (r configRevision) visibility() string {
 	return configVisibilityPublic
 }
 
-func (r configRevision) state() string {
+func (r configRevision) state(now time.Time) string {
 	switch {
 	case !r.Approved:
 		return "withdrawn"
 	case r.EndorsementRef == "":
 		return "pending"
+	case r.ExpiresAt != nil && !r.ExpiresAt.After(now):
+		return "expired"
 	}
 	return "endorsed"
+}
+
+func (r configRevision) expiry() string {
+	if r.ExpiresAt == nil {
+		return configNoExpiry
+	}
+	return r.ExpiresAt.UTC().Format(time.RFC3339)
 }
 
 func newConfigCommand(newClient authenticatedClientFactory, outputOpts *outputOptions) *cobra.Command {
@@ -163,7 +175,8 @@ func renderConfigRevisions(streams commandIO, outputOpts *outputOptions, revisio
 		return nil
 	}
 	table := tabwriter.NewWriter(streams.out, 0, 0, configTablePadding, ' ', 0)
-	fmt.Fprintln(table, "NAME\tSTATE\tVISIBILITY\tRENEWAL\tDIGEST")
+	fmt.Fprintln(table, "NAME\tSTATE\tVISIBILITY\tRENEWAL\tEXPIRES\tDIGEST")
+	now := time.Now()
 	for _, raw := range revisions {
 		var revision configRevision
 		if err := json.Unmarshal(raw, &revision); err != nil {
@@ -173,7 +186,7 @@ func renderConfigRevisions(streams commandIO, outputOpts *outputOptions, revisio
 		if revision.AutoRenew {
 			renewal = "auto"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\tsha256:%s\n", revision.Name, revision.state(), revision.visibility(), renewal, revision.Digest)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\tsha256:%s\n", revision.Name, revision.state(now), revision.visibility(), renewal, revision.expiry(), revision.Digest)
 	}
 	return table.Flush()
 }

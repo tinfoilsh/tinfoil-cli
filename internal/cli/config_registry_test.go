@@ -90,7 +90,8 @@ func TestConfigPublishReportsARefusal(t *testing.T) {
 
 func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 	const pending = `{"id":"1","name":"/acme/app/v1","digest":"` + registryConfigDigest + `","private":true,"auto_renew":true,"approved":true,"endorsement_ref":null}`
-	const endorsed = `{"id":"2","name":"/acme/app/v2","digest":"` + registryConfigDigest + `","private":false,"auto_renew":true,"approved":true,"endorsement_ref":"ref"}`
+	const endorsed = `{"id":"2","name":"/acme/app/v2","digest":"` + registryConfigDigest + `","private":false,"auto_renew":true,"approved":true,"endorsement_ref":"ref","expires_at":"2999-01-08T00:00:00Z"}`
+	const expired = `{"id":"4","name":"/acme/tools/v0","digest":"` + registryConfigDigest + `","private":false,"auto_renew":false,"approved":true,"endorsement_ref":"ref","expires_at":"2026-01-08T00:00:00Z"}`
 	const withdrawn = `{"id":"3","name":"/acme/tools/v1","digest":"` + registryConfigDigest + `","private":true,"auto_renew":false,"approved":false,"endorsement_ref":"ref"}`
 	for _, test := range []struct {
 		name string
@@ -110,7 +111,7 @@ func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 				case r.URL.Query().Get("after") == "":
 					io.WriteString(w, `{"revisions":[`+pending+`,`+endorsed+`],"next_after":"/acme/app/v2"}`)
 				default:
-					io.WriteString(w, `{"revisions":[`+withdrawn+`],"next_after":null}`)
+					io.WriteString(w, `{"revisions":[`+expired+`,`+withdrawn+`],"next_after":null}`)
 				}
 			})
 			var out bytes.Buffer
@@ -118,15 +119,16 @@ func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 			root.SetArgs(append([]string{"config", "list"}, test.args...))
 			require.NoError(t, root.Execute())
 			require.Equal(t, test.want, requests)
-			require.Equal(t, "NAME            STATE      VISIBILITY  RENEWAL  DIGEST\n"+
-				"/acme/app/v1    pending    private     auto     sha256:"+registryConfigDigest+"\n"+
-				"/acme/app/v2    endorsed   public      auto     sha256:"+registryConfigDigest+"\n"+
-				"/acme/tools/v1  withdrawn  private     off      sha256:"+registryConfigDigest+"\n", out.String())
+			require.Equal(t, "NAME            STATE      VISIBILITY  RENEWAL  EXPIRES               DIGEST\n"+
+				"/acme/app/v1    pending    private     auto     -                     sha256:"+registryConfigDigest+"\n"+
+				"/acme/app/v2    endorsed   public      auto     2999-01-08T00:00:00Z  sha256:"+registryConfigDigest+"\n"+
+				"/acme/tools/v0  expired    public      off      2026-01-08T00:00:00Z  sha256:"+registryConfigDigest+"\n"+
+				"/acme/tools/v1  withdrawn  private     off      -                     sha256:"+registryConfigDigest+"\n", out.String())
 
 			out.Reset()
 			root.SetArgs(append([]string{"config", "list", "-o", "json"}, test.args...))
 			require.NoError(t, root.Execute())
-			require.JSONEq(t, "["+pending+","+endorsed+","+withdrawn+"]", out.String())
+			require.JSONEq(t, "["+pending+","+endorsed+","+expired+","+withdrawn+"]", out.String())
 		})
 	}
 }
