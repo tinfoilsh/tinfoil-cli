@@ -99,12 +99,11 @@ func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope sco
 			for _, key := range keys {
 				fmt.Fprintln(cmd.OutOrStdout(), key)
 			}
-			if op.change == "add" {
+			if recorded {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Their key is on its Perimeter, so they log in after running: tinfoil attest-ssh %s --install\n", row.ID)
+			} else if op.change == "add" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "They log in after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", row.ID, target.env[sandboxOwnerEnv])
-				switch {
-				case recorded:
-					fmt.Fprintln(cmd.ErrOrStderr(), "Their key is on its Perimeter, so if they joined that in the console they open this bunker without --owner-key.")
-				case sandboxNetworkMatches(*row):
+				if sandboxNetworkMatches(*row) {
 					fmt.Fprintln(cmd.ErrOrStderr(), "They reach it through its Perimeter, so also add their key there as a trusted device.")
 				}
 			}
