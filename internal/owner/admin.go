@@ -133,10 +133,6 @@ func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err er
 			if err := ssh.Unmarshal(raw, &point); err != nil {
 				return "", "", err
 			}
-			// The console accepts only the lower of a signature's two equivalent S values.
-			if order := curve.Params().N; point.S.Cmp(new(big.Int).Rsh(order, 1)) > 0 {
-				point.S.Sub(order, point.S)
-			}
 			half := (curve.Params().BitSize + 7) / 8
 			raw = append(point.R.FillBytes(make([]byte, half)), point.S.FillBytes(make([]byte, half))...)
 		}
