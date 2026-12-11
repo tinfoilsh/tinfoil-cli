@@ -24,6 +24,13 @@ type attestationVerifyOptions struct {
 	jsonOutput bool
 }
 
+type configPublishOptions struct {
+	publishNoAutoRenew bool
+	publishProject     string
+	publishPublic      bool
+	publishRevision    string
+}
+
 type containerCancelOptions struct {
 	cancelRollbackLatest bool
 }

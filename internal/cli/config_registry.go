@@ -7,6 +7,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
+	configendorsement "github.com/tinfoilsh/tinfoil-go/endorsement/config"
 )
 
 const (
@@ -46,11 +48,66 @@ func newConfigCommand(newClient authenticatedClientFactory, outputOpts *outputOp
 	configCmd := &cobra.Command{
 		Use:     "config",
 		Aliases: []string{"configs"},
-		Short:   "List config registry revisions",
+		Short:   "Publish and list config registry revisions",
 	}
 	configCmd.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
-	configCmd.AddCommand(newConfigListCommand(newClient, outputOpts))
+	configCmd.AddCommand(newConfigPublishCommand(newClient, outputOpts, &configPublishOptions{}), newConfigListCommand(newClient, outputOpts))
 	return configCmd
+}
+
+func newConfigPublishCommand(newClient authenticatedClientFactory, outputOpts *outputOptions, configPublishOpts *configPublishOptions) *cobra.Command {
+	configPublishCmd := &cobra.Command{
+		Use:     "publish [file]",
+		Short:   "Publish a config file as a new registry revision",
+		Example: `  tinfoil config publish tinfoil-config.yml --project org/project --revision v1.2.3`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := "/" + configPublishOpts.publishProject + "/" + configPublishOpts.publishRevision
+			if _, _, err := configendorsement.ParseName(name); err != nil {
+				return err
+			}
+			config, err := connection.ReadConfig(args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"name": name, "config": config.Bytes()}
+			if configPublishOpts.publishPublic {
+				body["visibility"] = configVisibilityPublic
+			}
+			if configPublishOpts.publishNoAutoRenew {
+				body["auto_renew"] = false
+			}
+
+			client, err := newClient(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			var raw json.RawMessage
+			if _, err := client.do("POST", configRevisionsPath, nil, body, &raw); err != nil {
+				return err
+			}
+			if outputOpts.outputFormat == "json" {
+				return printJSON(commandStreams(cmd), raw)
+			}
+			var revision configRevision
+			if err := json.Unmarshal(raw, &revision); err != nil {
+				return fmt.Errorf("decoding revision: %w", err)
+			}
+			out := commandStreams(cmd).out
+			fmt.Fprintf(out, "Published %s\n", revision.Name)
+			fmt.Fprintf(out, "Digest:     sha256:%s\n", revision.Digest)
+			fmt.Fprintf(out, "Visibility: %s\n", revision.visibility())
+			fmt.Fprintf(out, "Check its endorsement with: tinfoil config list %s\n", configPublishOpts.publishProject)
+			return nil
+		},
+	}
+	configPublishCmd.Flags().StringVar(&configPublishOpts.publishProject, "project", "", "Registry project (org/project)")
+	configPublishCmd.Flags().StringVar(&configPublishOpts.publishRevision, "revision", "", "Registry version to publish, such as v1.2.3")
+	configPublishCmd.Flags().BoolVar(&configPublishOpts.publishPublic, "public", false, "Let anyone read the config and its endorsements (default: private)")
+	configPublishCmd.Flags().BoolVar(&configPublishOpts.publishNoAutoRenew, "no-auto-renew", false, "Do not renew the endorsement before it expires")
+	_ = configPublishCmd.MarkFlagRequired("project")
+	_ = configPublishCmd.MarkFlagRequired("revision")
+	return configPublishCmd
 }
 
 func newConfigListCommand(newClient authenticatedClientFactory, outputOpts *outputOptions) *cobra.Command {

@@ -2,12 +2,91 @@ package cli
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func writeTestRegistryConfig(t *testing.T) (string, string) {
+	t.Helper()
+	config := []byte("cvm-version: 0.15.8\n")
+	path := filepath.Join(t.TempDir(), "tinfoil-config.yml")
+	require.NoError(t, os.WriteFile(path, config, 0600))
+	return path, base64.StdEncoding.EncodeToString(config)
+}
+
+func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
+	path, encoded := writeTestRegistryConfig(t)
+	for _, test := range []struct {
+		name    string
+		flags   []string
+		want    map[string]any
+		private bool
+	}{
+		{name: "private and renewed by default", want: map[string]any{"name": "/acme/app/v1.2.3", "config": encoded}, private: true},
+		{name: "public without renewal", flags: []string{"--public", "--no-auto-renew"},
+			want: map[string]any{"name": "/acme/app/v1.2.3", "config": encoded, "visibility": "public", "auto_renew": false}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests []string
+			commandAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				var body map[string]any
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+					return
+				}
+				assert.Equal(t, test.want, body)
+				w.WriteHeader(http.StatusAccepted)
+				json.NewEncoder(w).Encode(map[string]any{"name": body["name"], "digest": registryConfigDigest, "private": test.private, "auto_renew": true, "approved": true})
+			})
+			var out bytes.Buffer
+			root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
+			root.SetArgs(append([]string{"config", "publish", path, "--project", "acme/app", "--revision", "v1.2.3"}, test.flags...))
+			require.NoError(t, root.Execute())
+			require.Equal(t, []string{"POST " + configRevisionsPath}, requests)
+			visibility := "public"
+			if test.private {
+				visibility = "private"
+			}
+			require.Contains(t, out.String(), "Published /acme/app/v1.2.3\nDigest:     sha256:"+registryConfigDigest+"\nVisibility: "+visibility+"\n")
+		})
+	}
+}
+
+func TestConfigPublishReportsARefusal(t *testing.T) {
+	t.Setenv(envNoUpdateCheck, "1")
+	path, _ := writeTestRegistryConfig(t)
+	const unscopedKey = "config registry changes require an admin key scoped to the action"
+	for _, test := range []struct {
+		name, project, want string
+		requests            int
+	}{
+		{name: "from the registry", project: "acme/app", want: unscopedKey, requests: 1},
+		{name: "of a name without a project", project: "acme", want: `invalid config identity "/acme"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			commandAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(map[string]string{"error": unscopedKey, "code": "FORBIDDEN"})
+			})
+			var out, stderr bytes.Buffer
+			status := run([]string{"config", "publish", path, "--project", test.project, "--revision", "v1.2.3"}, commandDependencies{out: &out, err: &stderr})
+			require.Equal(t, 1, status)
+			require.Equal(t, test.requests, requests)
+			require.Empty(t, out.String())
+			require.Contains(t, stderr.String(), "Error: "+test.want)
+		})
+	}
+}
 
 func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 	const pending = `{"id":"1","name":"/acme/app/v1","digest":"` + registryConfigDigest + `","private":true,"auto_renew":true,"approved":true,"endorsement_ref":null}`
