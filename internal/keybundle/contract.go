@@ -318,7 +318,7 @@ type SyncRequest struct {
 	UserID        string
 	Account       string
 	Expires       int64
-	Perimeter     string
+	Relay         bool
 }
 
 type SyncTargets struct {
@@ -333,8 +333,8 @@ func (r SyncRequest) fields() [][2]string {
 		{"account", r.Account},
 		{"expires", strconv.FormatInt(r.Expires, 10)},
 	}
-	if r.Perimeter != "" {
-		fields = append(fields, [2]string{"perimeter", r.Perimeter})
+	if r.Relay {
+		fields = append(fields, [2]string{"relay", "1"})
 	}
 	return fields
 }

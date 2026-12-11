@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -255,7 +254,7 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, op
 		var grant *auth.Grant
 		grant, err = service.DeviceLogin(ctx, progress)
 		if err == nil && syncKeys {
-			err = a.relayKeySync(cmd, ctx, service, grant, progress)
+			err = service.RelayKeySync(ctx, grant, progress)
 			result.KeysSynced = err == nil
 		}
 	} else {
@@ -270,21 +269,6 @@ func (a *accountAccess) clerkLogin(cmd *cobra.Command, syncKeys, remote bool, op
 	}
 	a.offerRegistryEnrollment(cmd)
 	return nil
-}
-
-func (a *accountAccess) relayKeySync(cmd *cobra.Command, ctx context.Context, service *auth.Service, grant *auth.Grant, progress auth.LoginProgress) error {
-	var rows []containerView
-	if _, err := a.client(commandStreams(cmd), cliConfig{ControlplaneURL: a.apiOrigin, login: grant}).doContext(ctx, "GET", "/api/containers", nil, nil, nil, &rows); err != nil {
-		return fmt.Errorf("signed in, but finding a Perimeter for key sync failed: %w", err)
-	}
-	i := slices.IndexFunc(rows, func(row containerView) bool {
-		return checkManagedKind("perimeter", row) == nil && row.Status == "running" && row.Domain != ""
-	})
-	if i < 0 {
-		return errors.New("signed in, but key sync from a machine without a browser needs a running Perimeter in this account")
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "\nYour bunker keys will come through Perimeter %s.\n", valueText(rows[i].Name))
-	return service.RelayKeySync(ctx, grant, rows[i].ID, rows[i].Domain, progress)
 }
 
 func (a *accountAccess) clerkLogout(streams commandIO) error {
