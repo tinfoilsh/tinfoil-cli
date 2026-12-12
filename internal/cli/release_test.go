@@ -24,7 +24,7 @@ func writeTestRegistryConfig(t *testing.T) (path, encoded, digest string) {
 	return path, base64.StdEncoding.EncodeToString(stored), storageHash(stored)
 }
 
-func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
+func TestReleasePublishSendsTheConfigUnderItsName(t *testing.T) {
 	path, encoded, digest := writeTestRegistryConfig(t)
 	for _, test := range []struct {
 		name    string
@@ -50,9 +50,9 @@ func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
 			})
 			var out bytes.Buffer
 			root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
-			root.SetArgs(append([]string{"config", "publish", path, "--project", "acme/app", "--revision", "v1.2.3"}, test.flags...))
+			root.SetArgs(append([]string{"release", "publish", path, "--project", "acme/app", "--version", "v1.2.3"}, test.flags...))
 			require.NoError(t, root.Execute())
-			require.Equal(t, []string{"POST " + configRevisionsPath}, requests)
+			require.Equal(t, []string{"POST /api/config-registry/v2/revisions"}, requests)
 			visibility := "public"
 			if test.private {
 				visibility = "private"
@@ -62,7 +62,7 @@ func TestConfigPublishSendsTheFileUnderItsRevisionName(t *testing.T) {
 	}
 }
 
-func TestConfigPublishReportsARefusal(t *testing.T) {
+func TestReleasePublishReportsARefusal(t *testing.T) {
 	t.Setenv(envNoUpdateCheck, "1")
 	path, _, _ := writeTestRegistryConfig(t)
 	const unscopedKey = "config registry changes require an admin key scoped to the action"
@@ -86,7 +86,7 @@ func TestConfigPublishReportsARefusal(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]string{"error": unscopedKey, "code": "FORBIDDEN"})
 			})
 			var out, stderr bytes.Buffer
-			status := run([]string{"config", "publish", path, "--project", test.project, "--revision", "v1.2.3"}, commandDependencies{out: &out, err: &stderr})
+			status := run([]string{"release", "publish", path, "--project", test.project, "--version", "v1.2.3"}, commandDependencies{out: &out, err: &stderr})
 			require.Equal(t, 1, status)
 			require.Equal(t, test.requests, requests)
 			require.Empty(t, out.String())
@@ -95,7 +95,7 @@ func TestConfigPublishReportsARefusal(t *testing.T) {
 	}
 }
 
-func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
+func TestReleaseListShowsEveryPage(t *testing.T) {
 	const pending = `{"id":"1","name":"/acme/app/v1","digest":"` + registryConfigDigest + `","private":true,"auto_renew":true,"approved":true,"endorsement_ref":null}`
 	const endorsed = `{"id":"2","name":"/acme/app/v2","digest":"` + registryConfigDigest + `","private":false,"auto_renew":true,"approved":true,"endorsement_ref":"ref","expires_at":"2999-01-08T00:00:00Z"}`
 	const expired = `{"id":"4","name":"/acme/tools/v0","digest":"` + registryConfigDigest + `","private":false,"auto_renew":false,"approved":true,"endorsement_ref":"ref","expires_at":"2026-01-08T00:00:00Z"}`
@@ -105,8 +105,8 @@ func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{name: "the account's namespaces", want: []string{"GET " + registryEnrollmentPath + "?", "GET " + configRevisionsPath + "?prefix=%2Facme", "GET " + configRevisionsPath + "?after=%2Facme%2Fapp%2Fv2&prefix=%2Facme"}},
-		{name: "one project", args: []string{"acme/app"}, want: []string{"GET " + configRevisionsPath + "?prefix=%2Facme%2Fapp", "GET " + configRevisionsPath + "?after=%2Facme%2Fapp%2Fv2&prefix=%2Facme%2Fapp"}},
+		{name: "the account's namespaces", want: []string{"GET " + registryEnrollmentPath + "?", "GET " + releasesPath + "?prefix=%2Facme", "GET " + releasesPath + "?after=%2Facme%2Fapp%2Fv2&prefix=%2Facme"}},
+		{name: "one project", args: []string{"acme/app"}, want: []string{"GET " + releasesPath + "?prefix=%2Facme%2Fapp", "GET " + releasesPath + "?after=%2Facme%2Fapp%2Fv2&prefix=%2Facme%2Fapp"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var requests []string
@@ -123,17 +123,17 @@ func TestConfigListShowsEveryPageOfRevisions(t *testing.T) {
 			})
 			var out bytes.Buffer
 			root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
-			root.SetArgs(append([]string{"config", "list"}, test.args...))
+			root.SetArgs(append([]string{"release", "list"}, test.args...))
 			require.NoError(t, root.Execute())
 			require.Equal(t, test.want, requests)
-			require.Equal(t, "NAME            STATE      VISIBILITY  RENEWAL  EXPIRES               DIGEST\n"+
+			require.Equal(t, "RELEASE         STATE      VISIBILITY  RENEWAL  EXPIRES               DIGEST\n"+
 				"/acme/app/v1    pending    private     auto     -                     sha256:"+registryConfigDigest+"\n"+
 				"/acme/app/v2    endorsed   public      auto     2999-01-08T00:00:00Z  sha256:"+registryConfigDigest+"\n"+
 				"/acme/tools/v0  expired    public      off      2026-01-08T00:00:00Z  sha256:"+registryConfigDigest+"\n"+
 				"/acme/tools/v1  withdrawn  private     off      -                     sha256:"+registryConfigDigest+"\n", out.String())
 
 			out.Reset()
-			root.SetArgs(append([]string{"config", "list", "-o", "json"}, test.args...))
+			root.SetArgs(append([]string{"release", "list", "-o", "json"}, test.args...))
 			require.NoError(t, root.Execute())
 			require.JSONEq(t, "["+pending+","+endorsed+","+expired+","+withdrawn+"]", out.String())
 		})
