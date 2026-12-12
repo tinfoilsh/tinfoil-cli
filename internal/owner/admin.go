@@ -43,24 +43,19 @@ func (m *Monitor) membership(id string) (string, *bunkerGrant) {
 	if m == nil || !m.keys.member {
 		return "", nil
 	}
-	own := authorizedKeyLine(m.keys.signer.PublicKey())
-	for member, identity := range m.view.Config.Identities {
-		if identity.Key != own {
-			continue
-		}
-		for _, table := range memberTables {
-			var members, bunkers map[string]json.RawMessage
-			json.Unmarshal(m.view.Config.Data[table], &members)
-			json.Unmarshal(members[member], &bunkers)
-			for name, record := range bunkers {
-				var plain string
-				var grant bunkerGrant
-				if json.Unmarshal(record, &plain) == nil && plain == id {
-					return name, nil
-				}
-				if json.Unmarshal(record, &grant) == nil && grant.ID == id {
-					return name, &grant
-				}
+	member := m.identityOf(authorizedKeyLine(m.keys.signer.PublicKey()))
+	for _, table := range memberTables {
+		var members, bunkers map[string]json.RawMessage
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		json.Unmarshal(members[member], &bunkers)
+		for name, record := range bunkers {
+			var plain string
+			var grant bunkerGrant
+			if json.Unmarshal(record, &plain) == nil && plain == id {
+				return name, nil
+			}
+			if json.Unmarshal(record, &grant) == nil && grant.ID == id {
+				return name, &grant
 			}
 		}
 	}

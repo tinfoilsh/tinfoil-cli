@@ -103,7 +103,7 @@ func newSandboxMembersCommand(newClient authenticatedClientFactory, newScope sco
 				login := "They log in"
 				if recorded {
 					fmt.Fprintf(cmd.ErrOrStderr(), "If this is the key your Perimeter's invite link gave them, they log in after running: tinfoil attest-ssh %s --install\n", row.ID)
-					login = "If it is an SSH key of their own, they log in"
+					login = "With an SSH key of their own, they open that link once and add --identity FILE, or skip the link and log in"
 				}
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s after running: tinfoil attest-ssh %s --owner-key '%s' --install\n", login, row.ID, target.env[sandboxOwnerEnv])
 				if !recorded && sandboxNetworkMatches(*row) {

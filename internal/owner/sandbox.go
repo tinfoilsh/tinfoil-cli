@@ -108,7 +108,7 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	case grant != nil:
 		keys, err = monitor.adminKeys(name, grant, owner, *binding.InstanceID)
 	case name != "":
-		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
+		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, identity: monitor.keys.identity, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
 	default:
 		keys, err = s.resolveResourceKeys(ctx, cp, scope, row, owner, "sandbox", binding, dir, true)
 	}
@@ -168,7 +168,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 		}
 	}
 	identity := keys.identity
-	if keys.mode == "tmk" {
+	if identity == "" && keys.mode == "tmk" {
 		if identity, err = service.exportTMKIdentity(dir, keys.ownerSeed); err != nil {
 			return nil, err
 		}

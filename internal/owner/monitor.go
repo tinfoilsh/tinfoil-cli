@@ -78,7 +78,7 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 	}()
 	binding := mkBinding{Account: scope.Account(), ContainerID: row.ID}
 	// A UMK Perimeter's owner never needs the synced bundle, so no bundle failure may stop them.
-	if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv]); errors.As(err, new(NoLocalKeys)) || err != nil && row.OwnerKeyMode == "umk" {
+	if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); errors.As(err, new(NoLocalKeys)) || err != nil && row.OwnerKeyMode == "umk" {
 		m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true)
 	}
 	if err != nil {
