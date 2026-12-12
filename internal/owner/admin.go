@@ -2,14 +2,18 @@ package owner
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/hpke"
+	"crypto/rand"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -39,24 +43,19 @@ func (m *Monitor) membership(id string) (string, *bunkerGrant) {
 	if m == nil || !m.keys.member {
 		return "", nil
 	}
-	own := authorizedKeyLine(m.keys.signer.PublicKey())
-	for member, identity := range m.view.Config.Identities {
-		if identity.Key != own {
-			continue
-		}
-		for _, table := range memberTables {
-			var members, bunkers map[string]json.RawMessage
-			json.Unmarshal(m.view.Config.Data[table], &members)
-			json.Unmarshal(members[member], &bunkers)
-			for name, record := range bunkers {
-				var plain string
-				var grant bunkerGrant
-				if json.Unmarshal(record, &plain) == nil && plain == id {
-					return name, nil
-				}
-				if json.Unmarshal(record, &grant) == nil && grant.ID == id {
-					return name, &grant
-				}
+	member := m.identityOf(authorizedKeyLine(m.keys.signer.PublicKey()))
+	for _, table := range memberTables {
+		var members, bunkers map[string]json.RawMessage
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		json.Unmarshal(members[member], &bunkers)
+		for name, record := range bunkers {
+			var plain string
+			var grant bunkerGrant
+			if json.Unmarshal(record, &plain) == nil && plain == id {
+				return name, nil
+			}
+			if json.Unmarshal(record, &grant) == nil && grant.ID == id {
+				return name, &grant
 			}
 		}
 	}
@@ -103,6 +102,70 @@ func (m *Monitor) adminKeys(name string, grant *bunkerGrant, owner, instance str
 	}
 	return &resourceKeys{service: m.service, mode: "tmk", signer: m.keys.signer, ownerSeed: bytes.Clone(m.keys.ownerSeed),
 		monitorIdentitySeed: keys.MonitorIdentitySeed, storageKey: keys.DiskKey, grant: grant.Unlock}, nil
+}
+
+// endorse signs, as the Perimeter's owner, that the bunker holding agent measures owner, and names that bunker.
+// Both are empty when the Perimeter does not know the bunker or this user's key cannot sign as its owner.
+func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err error) {
+	if m == nil || agent == "" {
+		return "", "", nil
+	}
+	if name = m.identityOf(agent); name == "" {
+		return "", "", nil
+	}
+	signature, err := m.keys.signer.Sign(rand.Reader, []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")))
+	if err != nil {
+		return "", "", err
+	}
+	raw := signature.Blob
+	if public, ok := m.keys.signer.PublicKey().(ssh.CryptoPublicKey); ok {
+		if curve, ok := public.CryptoPublicKey().(*ecdsa.PublicKey); ok {
+			// SSH carries an ECDSA signature as two integers; the endorsement is their fixed-width halves.
+			var point struct{ R, S *big.Int }
+			if err := ssh.Unmarshal(raw, &point); err != nil {
+				return "", "", err
+			}
+			half := (curve.Params().BitSize + 7) / 8
+			raw = append(point.R.FillBytes(make([]byte, half)), point.S.FillBytes(make([]byte, half))...)
+		}
+	}
+	if endorsement = base64.RawURLEncoding.EncodeToString(raw); !endorsed(endorsement, name, owner, m.owner) {
+		return "", "", nil
+	}
+	return name, endorsement, nil
+}
+
+// recordMember notes on the Perimeter that the identity holding key was added to the bunker it knows by
+// name, which is how that member finds the bunker. It reports whether key is a member or trusted device there.
+func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool, error) {
+	member := m.identityOf(key)
+	for _, table := range memberTables {
+		var members map[string]json.RawMessage
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		record, ok := members[member]
+		if !ok {
+			continue
+		}
+		bunkers := map[string]json.RawMessage{}
+		json.Unmarshal(record, &bunkers)
+		plain, _ := json.Marshal(id)
+		var grant struct {
+			ID string `json:"id"`
+		}
+		if bytes.Equal(bunkers[name], plain) || json.Unmarshal(bunkers[name], &grant) == nil && grant.ID == id {
+			return true, nil
+		}
+		bunkers[name] = plain
+		var view monitorView
+		change := map[string]any{"path": []string{"data", table, member}, "value": bunkers}
+		if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": []any{change}}, &view); err != nil {
+			return false, err
+		}
+		m.view = view
+		m.checkpoint(ctx)
+		return true, nil
+	}
+	return false, nil
 }
 
 // endorsed reports whether the Perimeter's owner signed that the bunker it knows by name measures owner.

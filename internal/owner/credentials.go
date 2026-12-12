@@ -300,7 +300,7 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 }
 
 // A member's key is one it joined the Perimeter with on the web; its unlock key opens only an admin's slot.
-func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope Scope, id, owner string) (*resourceKeys, error) {
+func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope Scope, id, owner, dir string) (*resourceKeys, error) {
 	mk, err := s.newMKSession(cp, scope)
 	if err != nil {
 		return nil, err
@@ -319,7 +319,26 @@ func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope
 	if keys.ownerPrivate, err = keybundle.OwnerKey(keys.ownerSeed); err != nil {
 		return nil, err
 	}
-	keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate)
+	if keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate); err != nil || s.IdentityFile == "" {
+		return keys, err
+	}
+	// --identity logs in with an SSH key of the member's own; the saved key still names the owner they joined.
+	path := strings.TrimSuffix(s.IdentityFile, ".pub") + ".pub"
+	if home, err := s.Home(); err == nil && strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, path[2:])
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return keys, fmt.Errorf("--identity needs its public key beside it: %w", err)
+	}
+	public, _, _, _, err := ssh.ParseAuthorizedKey(raw)
+	if err != nil {
+		return keys, fmt.Errorf("%s: %w", path, err)
+	}
+	if keys.signer, keys.identity, keys.closeSigner, err = s.userSigner("--identity", authorizedKeyLine(public), dir); err != nil {
+		// A missing key must not read as NoLocalKeys, which sends the caller on to open the Perimeter as its owner.
+		err = errors.New(err.Error())
+	}
 	return keys, err
 }
 

@@ -108,7 +108,7 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	case grant != nil:
 		keys, err = monitor.adminKeys(name, grant, owner, *binding.InstanceID)
 	case name != "":
-		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
+		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, identity: monitor.keys.identity, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
 	default:
 		keys, err = s.resolveResourceKeys(ctx, cp, scope, row, owner, "sandbox", binding, dir, true)
 	}
@@ -168,7 +168,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 		}
 	}
 	identity := keys.identity
-	if keys.mode == "tmk" {
+	if identity == "" && keys.mode == "tmk" {
 		if identity, err = service.exportTMKIdentity(dir, keys.ownerSeed); err != nil {
 			return nil, err
 		}
@@ -403,14 +403,24 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 }
 
 // Members adds or removes one SSH key, unless change is empty, and lists the keys that may log in besides the owner's.
-func (s *Sandbox) Members(ctx context.Context, change, key string) ([]string, error) {
-	path, input := sandboxMembersPath, any(nil)
+// An add through a Perimeter this user owns also endorses the bunker to its members and records it on the key's
+// identity there, which recorded reports.
+func (s *Sandbox) Members(ctx context.Context, change, key string) (keys []string, recorded bool, err error) {
+	path, input, name := sandboxMembersPath, any(nil), ""
 	if change != "" {
-		path, input = sandboxMembersPath+"/"+change, map[string]string{"key": key}
+		member := map[string]string{"key": key}
+		if change == "add" && s.keys.monitorIdentitySeed != nil {
+			if name, member["endorsement"], err = s.monitor.endorse(monitorIdentity(s.keys.monitorIdentitySeed), s.ownerKey); err != nil {
+				return nil, false, err
+			}
+		}
+		path, input = sandboxMembersPath+"/"+change, member
 	}
-	var keys []string
-	err := s.owner.call(ctx, path, input, &keys)
-	return keys, err
+	if err = s.owner.call(ctx, path, input, &keys); err != nil || name == "" {
+		return keys, false, err
+	}
+	recorded, err = s.monitor.recordMember(ctx, key, name, s.box.ID)
+	return keys, recorded, err
 }
 
 func (s *Sandbox) status(ctx context.Context) (sandboxStatus, error) {
