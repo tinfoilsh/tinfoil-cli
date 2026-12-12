@@ -144,7 +144,7 @@ func newProjectSettingsCommand(newClient authenticatedClientFactory, outputOpts 
 func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *outputOptions, projectUpdateOpts *projectUpdateOptions) *cobra.Command {
 	projectUpdateCmd := &cobra.Command{
 		Use:   "update [id|owner/repo]",
-		Short: "Update every running instance of a project to a tag or registry revision",
+		Short: "Update every running instance of a project to a release",
 		Long:  `Stopped and failed instances are skipped; start them with "tinfoil container deploy".`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -173,11 +173,11 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 			}
 			version := projectUpdateOpts.projectUpdateTag
 			if version == "" {
-				version = projectUpdateOpts.projectUpdateRevision
+				version = projectUpdateOpts.projectUpdateRelease
 			}
 			if project.Source == containerSourceRegistry {
 				if projectUpdateOpts.projectUpdateTag != "" {
-					return fmt.Errorf("use --revision instead of --tag for registry configs")
+					return fmt.Errorf("use --release instead of --tag for a registry project")
 				}
 				body["revision"] = version
 			} else {
@@ -195,7 +195,7 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 		},
 	}
 	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateTag, "tag", "", "Release tag to update to")
-	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateRevision, "revision", "", "Registry version, or GitHub release tag, to update to")
+	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateRelease, "release", "", "Release to update to: a registry version or a GitHub release tag")
 	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateHold, "hold", "", "Hold the new version for review (default: the project's setting)")
 	projectUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
 	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
@@ -206,8 +206,8 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 		"Instance ID to update; may be repeated (default: all running)",
 	)
 	projectUpdateCmd.Flags().BoolVar(&projectUpdateOpts.projectUpdateYes, "yes", false, "Approve the update plan without prompting")
-	projectUpdateCmd.MarkFlagsMutuallyExclusive("tag", "revision")
-	projectUpdateCmd.MarkFlagsOneRequired("tag", "revision")
+	projectUpdateCmd.MarkFlagsMutuallyExclusive("tag", "release")
+	projectUpdateCmd.MarkFlagsOneRequired("tag", "release")
 	return projectUpdateCmd
 }
 

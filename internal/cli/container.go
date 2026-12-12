@@ -127,14 +127,14 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
   tinfoil container create app --repo org/repo --tag v1.2.3
 
   From a registry config
-  tinfoil container create app --project org/project --revision v1.2.3
+  tinfoil container create app --project org/project --release v1.2.3
 
   From a local config file
   tinfoil container create app --config tinfoil-config.yml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if rootOpts.localConfigFile == "" && containerCreateOpts.createSource != containerSourceLocal && containerCreateOpts.createTag == "" && containerCreateOpts.createRevision == "" {
-				return fmt.Errorf("at least one of the flags --config, --tag, --revision is required")
+				return fmt.Errorf("at least one of the flags --config, --tag, --release is required")
 			}
 			if rootOpts.localConfigFile != "" {
 				if cmd.Flags().Changed("source") && containerCreateOpts.createSource != containerSourceLocal {
@@ -152,7 +152,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 				return fmt.Errorf("--source must be github, registry, or local")
 			}
 			if containerCreateOpts.createSource == containerSourceRegistry && containerCreateOpts.createTag != "" {
-				return fmt.Errorf("use --revision instead of --tag for registry configs")
+				return fmt.Errorf("use --release instead of --tag for a registry project")
 			}
 			if containerCreateOpts.createSource != containerSourceGitHub && containerCreateOpts.createReplaceID != "" {
 				return fmt.Errorf("%s configs do not support --replace; create a new container before removing the old one", containerCreateOpts.createSource)
@@ -167,7 +167,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 			body := map[string]any{"name": args[0]}
 			if containerCreateOpts.createSource == containerSourceLocal {
 				if containerCreateOpts.createRepo != "" || revision != "" {
-					return fmt.Errorf("local configs cannot use --repo, --project, --tag, or --revision")
+					return fmt.Errorf("local configs cannot use --repo, --project, --tag, or --release")
 				}
 				data, err := readLocalConfig(rootOpts)
 				if err != nil {
@@ -356,9 +356,11 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 	containerCreateCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRepo, "repo", "", "GitHub repository (owner/name)")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createProject, "project", "", "Registry project (org/project); implies --source registry")
-	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createTag, "tag", "", "GitHub release tag (alias for --revision with --source github)")
+	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createTag, "tag", "", "GitHub release tag (alias for --release with --source github)")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createSource, "source", containerSourceGitHub, "Config source: github, registry (implied by --project), or local (implied by --config)")
-	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRevision, "revision", "", "GitHub release tag, or registry version or sha256:<config digest>")
+	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRevision, "release", "", "Release to run: a registry version or sha256:<config digest>, or a GitHub release tag")
+	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createRevision, "revision", "", "Release to run")
+	_ = containerCreateCmd.Flags().MarkDeprecated("revision", "use --release")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDebug, "debug", false, "Enable debug mode (allows SSH into the enclave)")
 	containerCreateCmd.Flags().StringVar(&containerCreateOpts.createMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
 	containerCreateCmd.Flags().BoolVar(&containerCreateOpts.createDisableCC, "disable-cc-mode", false, "EXPERIMENTAL: disable confidential computing (benchmarks only; requires org entitlement)")
@@ -440,8 +442,8 @@ To change a running container, use "tinfoil container update".`,
 	}
 	containerDeployCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
 	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployTag, "tag", "", "Deploy a different release tag than the saved one")
-	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployRevision, "revision", "", "Deploy a different registry version, or GitHub release tag, than the saved one")
-	containerDeployCmd.MarkFlagsMutuallyExclusive("tag", "revision")
+	containerDeployCmd.Flags().StringVar(&containerDeployOpts.deployRelease, "release", "", "Deploy a different release than the saved one: a registry version or a GitHub release tag")
+	containerDeployCmd.MarkFlagsMutuallyExclusive("tag", "release")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deployVariables, "variable", nil, "Replace the saved environment variables with KEY=VALUE pairs; may be repeated")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerDeployCmd.Flags().StringArrayVar(&containerDeployOpts.deploySSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
@@ -509,8 +511,8 @@ A container launched from a local config takes its new config from --config.`,
 	}
 	containerUpdateCmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return once the request is accepted")
 	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateTag, "tag", "", "Release tag to update to")
-	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateRevision, "revision", "", "Registry version, or GitHub release tag, to update to")
-	containerUpdateCmd.MarkFlagsMutuallyExclusive("tag", "revision")
+	containerUpdateCmd.Flags().StringVar(&containerUpdateOpts.updateRelease, "release", "", "Release to update to: a registry version or a GitHub release tag")
+	containerUpdateCmd.MarkFlagsMutuallyExclusive("tag", "release")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateVariables, "variable", nil, "Replace the saved environment variables with KEY=VALUE pairs; may be repeated")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateSecrets, "secret", nil, "Replace the saved Tinfoil-managed secrets list (specify all; --secret=\"\" clears it)")
 	containerUpdateCmd.Flags().StringArrayVar(&containerUpdateOpts.updateSSHKeys, "ssh-key", nil, "Replace the saved SSH keys list")
@@ -824,7 +826,7 @@ var moveExclusiveFlags = []string{"debug", "hold", "custom-domain"}
 func setLifecycleVersion(body map[string]any, revision string, c containerView) error {
 	registry := c.Source == containerSourceRegistry && !c.SupportsVersionChange
 	if registry && body["tag"] != nil {
-		return fmt.Errorf("use --revision instead of --tag for registry configs")
+		return fmt.Errorf("use --release instead of --tag for a registry project")
 	}
 	if revision == "" {
 		return nil
@@ -1164,7 +1166,7 @@ func runContainerDeploy(pollingOpts *pollingOptions, newClient authenticatedClie
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
 		return err
 	}
-	if err := setLifecycleVersion(body, containerDeployOpts.deployRevision, *c); err != nil {
+	if err := setLifecycleVersion(body, containerDeployOpts.deployRelease, *c); err != nil {
 		return err
 	}
 	if c.Status == statusFailed && c.ErrorMessage != "" && outputOpts.outputFormat != "json" {
@@ -1250,7 +1252,7 @@ func runContainerUpdate(pollingOpts *pollingOptions, newClient authenticatedClie
 	if err := checkManagedKind(cmd.Annotations[managedKindAnnotation], *c); err != nil {
 		return err
 	}
-	if err := setLifecycleVersion(body, containerUpdateOpts.updateRevision, *c); err != nil {
+	if err := setLifecycleVersion(body, containerUpdateOpts.updateRelease, *c); err != nil {
 		return err
 	}
 	if rootOpts.localConfigFile != "" {
