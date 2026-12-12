@@ -145,8 +145,7 @@ func newRootCommandWithDependencies(dependencies commandDependencies) *cobra.Com
 	cmd.AddCommand(monitor, sandbox)
 	create, _, _ := cmd.Find([]string{"container", "create"})
 	create.MarkFlagsMutuallyExclusive("config", "repo", "project")
-	create.MarkFlagsMutuallyExclusive("config", "tag", "revision")
-	create.MarkFlagsOneRequired("config", "tag", "revision")
+	create.MarkFlagsMutuallyExclusive("config", "tag", "release", "revision")
 	for _, g := range commandGroups {
 		cmd.AddGroup(&cobra.Group{ID: g.id})
 		for _, child := range cmd.Commands() {
