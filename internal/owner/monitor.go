@@ -49,6 +49,7 @@ type Monitor struct {
 
 type monitorView struct {
 	Generation uint64 `json:"generation"`
+	Revision   uint64 `json:"revision"`
 	HostKey    string `json:"host_key"`
 	Config     struct {
 		Identities map[string]struct {
@@ -222,6 +223,17 @@ func (m *Monitor) identityOf(key string) string {
 func (m *Monitor) enrollAgent(ctx context.Context, name, agent string) error {
 	var view monitorView
 	if err := m.request(http.MethodPost, "/enroll", map[string]any{name: map[string]any{"key": agent}}, &view); err != nil {
+		return err
+	}
+	m.view = view
+	m.checkpoint(ctx)
+	return nil
+}
+
+// edit changes the Perimeter's policy, unless it changed since this view of it was read.
+func (m *Monitor) edit(ctx context.Context, changes ...map[string]any) error {
+	var view monitorView
+	if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": changes, "revision": m.view.Revision}, &view); err != nil {
 		return err
 	}
 	m.view = view

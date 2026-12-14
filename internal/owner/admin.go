@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -156,14 +155,7 @@ func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool,
 			return true, nil
 		}
 		bunkers[name] = plain
-		var view monitorView
-		change := map[string]any{"path": []string{"data", table, member}, "value": bunkers}
-		if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": []any{change}}, &view); err != nil {
-			return false, err
-		}
-		m.view = view
-		m.checkpoint(ctx)
-		return true, nil
+		return true, m.edit(ctx, map[string]any{"path": []string{"data", table, member}, "value": bunkers})
 	}
 	return false, nil
 }
