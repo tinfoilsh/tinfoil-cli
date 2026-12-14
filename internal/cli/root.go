@@ -29,7 +29,7 @@ var commandGroups = []struct {
 	color    color.Attribute
 	commands []string
 }{
-	{"containers", color.FgCyan, []string{"container", "domain", "model", "project", "registry", "repo", "secret", "ssh-key", "volume"}},
+	{"containers", color.FgCyan, []string{"container", "domain", "model", "project", "registry", "release", "repo", "secret", "ssh-key", "volume"}},
 	{"bunkers", color.FgMagenta, []string{"bunker", "perimeter"}},
 	{"connect", color.FgBlue, []string{"attest-ssh", "forward", "http", "scp", "ssh"}},
 	{"verify", color.FgGreen, []string{"attestation", "trust"}},
@@ -51,6 +51,7 @@ var docsPages = map[string]string{
 	"tinfoil":                    "sdk/cli-sdk",
 	"tinfoil attest-ssh":         "containers/attested-ssh",
 	"tinfoil bunker":             "",
+	"tinfoil release":            "containers/cli",
 	"tinfoil container":          "containers/cli",
 	"tinfoil container cancel":   "containers/updates",
 	"tinfoil container connect":  "containers/connecting",
@@ -130,7 +131,7 @@ func newRootCommandWithDependencies(dependencies commandDependencies) *cobra.Com
 	configureRootCommand(rootOpts, cmd)
 	cmd.AddCommand(newAttestSSHCommand(accounts.authedClient, accounts.currentScope, &attestSSHOptions{}, &forwardOptions{}, &identityOptions{}, rootOpts, &trustOptions{}), newAttestationCommand(rootOpts), newLoginCommand(accounts, dependencies.browser()), newLogoutCommand(accounts), newWhoamiCommand(accounts),
 		newContainerCommand(pollingOpts, accounts.authedClient, &outputOptions{}, rootOpts), newDomainCommand(accounts.authedClient, &outputOptions{}), newHttpCommand(&headersOptions{}, rootOpts), newModelCommand(pollingOpts, accounts.authedClient, &outputOptions{}), newProjectCommand(accounts.authedClient, &outputOptions{}), newProxyCommand(&proxyOptions{}, rootOpts),
-		newRegistryCommand(accounts.authedClient, &outputOptions{}), newRepoCommand(accounts.authedClient, &outputOptions{}), newSCPCommand(accounts.authedClient, &forwardOptions{}, rootOpts, &trustOptions{}, &tunnelOptions{}), newSecretCommand(accounts.authedClient, &outputOptions{}), newSshCommand(accounts.authedClient, &forwardOptions{}, rootOpts, &sshOptions{}, &trustOptions{}, &tunnelOptions{}), newSshKeyCommand(accounts.authedClient, &outputOptions{}, &sshKeyOptions{}),
+		newRegistryCommand(accounts.authedClient, &outputOptions{}), newReleaseCommand(accounts.authedClient, &outputOptions{}), newRepoCommand(accounts.authedClient, &outputOptions{}), newSCPCommand(accounts.authedClient, &forwardOptions{}, rootOpts, &trustOptions{}, &tunnelOptions{}), newSecretCommand(accounts.authedClient, &outputOptions{}), newSshCommand(accounts.authedClient, &forwardOptions{}, rootOpts, &sshOptions{}, &trustOptions{}, &tunnelOptions{}), newSshKeyCommand(accounts.authedClient, &outputOptions{}, &sshKeyOptions{}),
 		newTrustCommand(accounts, &trustOptions{}), newForwardCommand(accounts.authedClient, &forwardOptions{}, rootOpts, &trustOptions{}, &tunnelOptions{}), newVolumeCommand(accounts.authedClient, volumeStore, &outputOptions{}), newSelfUpdateCommand(func() selfUpdateRunner {
 			return newDefaultSelfUpdater(commandVersion, dependencies.updateTransport)
 		}))
