@@ -220,7 +220,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 				ownerSession{perimeter, monitorOwnerProtocol, map[string]any{"open": "relay", "instance_id": s.owner.instance}},
 				ownerSession{bunker, sandboxOwnerProtocol, map[string]any{"open": "rpc", "grant": keys.grant}})
 		}
-		s.profile.Jump.IdentityFile = identity
+		s.profile.Jump.IdentityFile, s.profile.Jump.NoAgent = identity, keys.identity == ""
 	}
 	return s, nil
 }
