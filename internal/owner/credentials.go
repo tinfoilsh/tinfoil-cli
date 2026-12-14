@@ -84,7 +84,7 @@ func loadSSHKey(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
+	return authorizedKeyLine(signer.PublicKey()), nil
 }
 
 func loadSigner(path string) (ssh.Signer, error) {
@@ -481,7 +481,7 @@ func ensureSSHKey(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
+	return authorizedKeyLine(signer.PublicKey()), nil
 }
 
 // A supplied seed must match the saved identity; otherwise concurrent creators
