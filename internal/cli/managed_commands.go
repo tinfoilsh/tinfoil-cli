@@ -350,20 +350,20 @@ func creationOwnerKey(publicFile, identity string) (string, error) {
 	if publicFile == "" && identity != "" {
 		publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	if publicFile == "" {
-		publicFile = "~/.ssh/" + owner.DefaultIdentities[0] + ".pub"
-		for _, name := range owner.DefaultIdentities {
-			if _, err := os.Stat(filepath.Join(home, ".ssh", name+".pub")); err == nil {
-				publicFile = "~/.ssh/" + name + ".pub"
-				break
+	if publicFile == "" || strings.HasPrefix(publicFile, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if publicFile == "" {
+			publicFile = "~/.ssh/" + owner.DefaultIdentities[0] + ".pub"
+			for _, name := range owner.DefaultIdentities {
+				if _, err := os.Stat(filepath.Join(home, ".ssh", name+".pub")); err == nil {
+					publicFile = "~/.ssh/" + name + ".pub"
+					break
+				}
 			}
 		}
-	}
-	if strings.HasPrefix(publicFile, "~/") {
 		publicFile = filepath.Join(home, publicFile[2:])
 	}
 	raw, err := os.ReadFile(publicFile)
