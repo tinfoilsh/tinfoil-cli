@@ -82,6 +82,7 @@ type Container struct {
 	HostID               string           `json:"host_id,omitempty"`
 
 	LastDeployAttemptError string `json:"last_deploy_attempt_error,omitempty"`
+	SupportsVersionChange  bool   `json:"supports_version_change,omitempty"`
 
 	Connections *Connections `json:"connections,omitempty"`
 	// VolumeSlots are the volumes tinfoil-config.yml declares; Volumes maps a

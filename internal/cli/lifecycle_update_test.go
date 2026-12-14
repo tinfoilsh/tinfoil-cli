@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -589,6 +592,75 @@ func TestUpdateBlueGreenRefusesAPlanThatReplaces(t *testing.T) {
 			}
 			if tt.wantUpdates == 1 && updates[0]["update_strategy"] != updateStrategyBlueGreen {
 				t.Fatalf("update sent %v, want the blue_green strategy", updates[0])
+			}
+		})
+	}
+}
+
+func TestReleaseIsSentUnderTheNameTheConfigSourceUses(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, field, wantErr string
+		release                      bool
+		args                         []string
+	}{
+		{name: "registry container", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--release", "v2", "--dry-run"}},
+		{name: "container built from a release", source: containerSourceRegistry, release: true, field: "tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
+		{name: "GitHub container", source: containerSourceGitHub, field: "tag", args: []string{"container", "update", testContainerID, "--release", "v2", "--dry-run"}},
+		{name: "registry container with a tag", source: containerSourceRegistry, wantErr: "use --release instead of --tag", args: []string{"container", "update", testContainerID, "--tag", "v2", "--dry-run"}},
+		{name: "registry container moving to another host", source: containerSourceRegistry, field: "revision", args: []string{"container", "update", testContainerID, "--release", "v2", "--host", "host-b", "--dry-run"}},
+		{name: "registry project", source: containerSourceRegistry, field: "revision", args: []string{"project", "update", "project-1", "--release", "v2", "--yes"}},
+		{name: "GitHub project", source: containerSourceGitHub, field: "tag", args: []string{"project", "update", "project-1", "--release", "v2", "--yes"}},
+		{name: "registry project with a tag", source: containerSourceRegistry, wantErr: "use --release instead of --tag", args: []string{"project", "update", "project-1", "--tag", "v2", "--yes"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/projects"):
+					io.WriteString(w, `[{"id":"project-1","repo":"acme/app","source":"`+tt.source+`"}]`)
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","status":"running","source":"`+tt.source+`","supports_version_change":`+strconv.FormatBool(tt.release)+`,"update_strategy":"`+updateStrategyBlueGreen+`"}`)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					data, _ := io.ReadAll(r.Body)
+					var body map[string]any
+					json.Unmarshal(data, &body)
+					mu.Lock()
+					sent = append(sent, body)
+					mu.Unlock()
+					r.Body = io.NopCloser(bytes.NewReader(data))
+					projectID := ""
+					if strings.Contains(r.URL.Path, "/projects/") {
+						projectID = "project-1"
+					}
+					writeTestUpdatePlan(t, w, r, testContainerID, projectID, updateStrategyBlueGreen)
+				default:
+					var body map[string]any
+					json.NewDecoder(r.Body).Decode(&body)
+					mu.Lock()
+					sent = append(sent, body)
+					mu.Unlock()
+					json.NewEncoder(w).Encode(projectUpdateResponse{Results: []projectInstanceResult{{ContainerID: testContainerID, Name: "app", Status: "updating"}}})
+				}
+			}))
+			defer server.Close()
+			out, err := consentCLIProcess(t, server.URL, tt.args...).CombinedOutput()
+			mu.Lock()
+			defer mu.Unlock()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(string(out), tt.wantErr) || len(sent) != 0 {
+					t.Fatalf("error = %v, requests = %v, output: %s", err, sent, out)
+				}
+				return
+			}
+			if err != nil || len(sent) == 0 {
+				t.Fatalf("error = %v, requests = %v, output: %s", err, sent, out)
+			}
+			other := map[string]string{"revision": "tag", "tag": "revision"}[tt.field]
+			for _, body := range sent {
+				if body[tt.field] != "v2" || body[other] != nil {
+					t.Fatalf("body = %v, want only %s", body, tt.field)
+				}
 			}
 		})
 	}

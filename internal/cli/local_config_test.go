@@ -76,7 +76,7 @@ func TestCreateLocalConfigRejectsUnsupportedSelections(t *testing.T) {
 		{[]string{"--repo", "acme/app"}, "none of the others can be"},
 		{[]string{"--public-registry"}, "none of the others can be"},
 		{[]string{"--tag", "v1"}, "none of the others can be"},
-		{[]string{"--revision", "v1"}, "none of the others can be"},
+		{[]string{"--release", "v1"}, "none of the others can be"},
 		{[]string{"--source", containerSourceGitHub}, "--config requires --source local"},
 		{[]string{"--source", containerSourceRegistry}, "--config requires --source local"},
 		{[]string{"--replace", testContainerID}, "local configs do not support --replace"},

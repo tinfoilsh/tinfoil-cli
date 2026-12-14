@@ -21,11 +21,13 @@ func TestCreateRegistryRevision(t *testing.T) {
 	for _, test := range []struct {
 		revision string
 		source   []string
+		flag     string
 	}{
-		{"v1.2.3", []string{"--source", "registry", "--project", "acme/app"}},
-		{"sha256:" + registryConfigDigest, []string{"--project", "acme/app"}},
+		{"v1.2.3", []string{"--source", "registry", "--project", "acme/app"}, "--release"},
+		// The deprecated spelling of --release still selects the release.
+		{"sha256:" + registryConfigDigest, []string{"--project", "acme/app"}, "--revision"},
 	} {
-		revision, source := test.revision, test.source
+		revision, source, flag := test.revision, test.source, test.flag
 		t.Run(revision, func(t *testing.T) {
 			trustPath := gateEnv(t, "")
 			var paths []string
@@ -45,7 +47,7 @@ func TestCreateRegistryRevision(t *testing.T) {
 			configureContainerPromotionTest(commandState, t, server.URL)
 			commandState.containerCreateOpts.createTag = ""
 			output, err := captureTestStdout(func() error {
-				return executeLifecycleCLI(commandState, t, append([]string{"container", "create", "app", "--revision", revision, "--no-wait"}, source...)...)
+				return executeLifecycleCLI(commandState, t, append([]string{"container", "create", "app", flag, revision, "--no-wait"}, source...)...)
 			})
 			require.NoError(t, err)
 			policy, err := loadConnectionPolicyFrom(trustPath)
@@ -95,12 +97,13 @@ func TestCreateRejectsInvalidSourceSelection(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{[]string{"--source", "unknown", "--revision", "v1"}, "--source must be"},
-		{[]string{"--source", "registry", "--tag", "v1"}, "use --revision"},
-		{[]string{"--source", "registry", "--revision", "v1", "--replace", testContainerID}, "registry configs do not support --replace"},
+		{[]string{"--source", "unknown", "--release", "v1"}, "--source must be"},
+		{[]string{"--source", "registry", "--tag", "v1"}, "use --release"},
+		{[]string{"--source", "registry", "--release", "v1", "--replace", testContainerID}, "registry configs do not support --replace"},
 		{[]string{"--source", "registry"}, "at least one of the flags"},
-		{[]string{"--source", "registry", "--revision", "v1"}, "use --project instead of --repo"},
-		{[]string{"--tag", "v1", "--revision", "v2"}, "none of the others can be"},
+		{[]string{"--source", "registry", "--release", "v1"}, "use --project instead of --repo"},
+		{[]string{"--tag", "v1", "--release", "v2"}, "none of the others can be"},
+		{[]string{"--release", "v1", "--revision", "v2"}, "none of the others can be"},
 	} {
 		t.Run(test.message, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
