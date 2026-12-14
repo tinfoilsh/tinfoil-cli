@@ -77,9 +77,18 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		}
 	}()
 	binding := mkBinding{Account: scope.Account(), ContainerID: row.ID}
-	// A UMK Perimeter's owner never needs the synced bundle, so no bundle failure may stop them.
-	if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); errors.As(err, new(NoLocalKeys)) || err != nil && row.OwnerKeyMode == "umk" {
-		m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true)
+	ownerKeys := func() (*resourceKeys, error) {
+		return s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true)
+	}
+	// A UMK Perimeter's owner holds its key here and never needs the synced bundle, which holds a key only for whoever joined it.
+	if row.OwnerKeyMode == "umk" {
+		if m.keys, err = ownerKeys(); errors.As(err, new(NoLocalKeys)) {
+			if keys, memberErr := s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); !errors.As(memberErr, new(NoLocalKeys)) {
+				m.keys, err = keys, memberErr
+			}
+		}
+	} else if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); errors.As(err, new(NoLocalKeys)) {
+		m.keys, err = ownerKeys()
 	}
 	if err != nil {
 		return nil, err
