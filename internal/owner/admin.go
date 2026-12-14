@@ -6,13 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/hpke"
-	"crypto/rand"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -112,23 +109,11 @@ func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err er
 	if name = m.identityOf(agent); name == "" {
 		return "", "", nil
 	}
-	signature, err := m.keys.signer.Sign(rand.Reader, []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")))
+	signature, err := sshSignature(m.keys.signer, []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")))
 	if err != nil {
 		return "", "", err
 	}
-	raw := signature.Blob
-	if public, ok := m.keys.signer.PublicKey().(ssh.CryptoPublicKey); ok {
-		if curve, ok := public.CryptoPublicKey().(*ecdsa.PublicKey); ok {
-			// SSH carries an ECDSA signature as two integers; the endorsement is their fixed-width halves.
-			var point struct{ R, S *big.Int }
-			if err := ssh.Unmarshal(raw, &point); err != nil {
-				return "", "", err
-			}
-			half := (curve.Params().BitSize + 7) / 8
-			raw = append(point.R.FillBytes(make([]byte, half)), point.S.FillBytes(make([]byte, half))...)
-		}
-	}
-	if endorsement = base64.RawURLEncoding.EncodeToString(raw); !endorsed(endorsement, name, owner, m.owner) {
+	if endorsement = base64.RawURLEncoding.EncodeToString(signature); !endorsed(endorsement, name, owner, m.owner) {
 		return "", "", nil
 	}
 	return name, endorsement, nil
@@ -162,20 +147,9 @@ func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool,
 
 // endorsed reports whether the Perimeter's owner signed that the bunker it knows by name measures owner.
 func endorsed(signature, name, owner, perimeterOwner string) bool {
-	key, _ := measuredOwner(perimeterOwner)
-	verifier, ok := key.(ssh.CryptoPublicKey)
+	key, keyErr := measuredOwner(perimeterOwner)
 	raw, err := keybundle.DecodeBase64URL(signature, -1)
-	if !ok || err != nil {
-		return false
-	}
-	message := []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00"))
-	switch public := verifier.CryptoPublicKey().(type) {
-	case ed25519.PublicKey:
-		return ed25519.Verify(public, message, raw)
-	case *ecdsa.PublicKey:
-		digest, half := sha512.Sum384(message), len(raw)/2
-		return half == (public.Params().BitSize+7)/8 && len(raw) == 2*half &&
-			ecdsa.Verify(public, digest[:], new(big.Int).SetBytes(raw[:half]), new(big.Int).SetBytes(raw[half:]))
-	}
-	return false
+	var parsed ssh.Signature
+	return keyErr == nil && err == nil && ssh.Unmarshal(raw, &parsed) == nil &&
+		key.Verify([]byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")), &parsed) == nil
 }
