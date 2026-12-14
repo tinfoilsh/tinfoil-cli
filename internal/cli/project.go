@@ -172,6 +172,11 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 			if err != nil {
 				return err
 			}
+			// Each instance's current tag and debug mode are known only from
+			// the plan, so warn whenever the requested tag skips endorsement.
+			if endorsementSkipped(body, projectUpdateOpts.projectUpdateTag, false) && outputOpts.outputFormat != "json" {
+				warnEndorsementSkipped(commandStreams(cmd), projectUpdateOpts.projectUpdateTag, endorsementTargetInstances)
+			}
 
 			response, err := updateProjectInstances(commandStreams(cmd), outputOpts, projectUpdateOpts, client, project.ID, body)
 			if err != nil {
@@ -186,7 +191,7 @@ func newProjectUpdateCommand(newClient authenticatedClientFactory, outputOpts *o
 	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateTag, "tag", "", "Release tag to update to")
 	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateHold, "hold", "", "Hold the new version for review (default: the project's setting)")
 	projectUpdateCmd.Flags().Lookup("hold").NoOptDefVal = "true"
-	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateMarkLatestRelease, "mark-latest", "", "Mark the tag as the repo's latest GitHub release once running (default true)")
+	projectUpdateCmd.Flags().StringVar(&projectUpdateOpts.projectUpdateMarkLatestRelease, "mark-latest", "", markLatestUsage)
 	projectUpdateCmd.Flags().StringArrayVar(
 		&projectUpdateOpts.projectUpdateInstanceIDs,
 		"instance",

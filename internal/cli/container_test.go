@@ -202,6 +202,137 @@ func TestContainerCommandsMarkLatestReleaseRequestBodies(t *testing.T) {
 	}
 }
 
+func TestMarkLatestFalseWarnsWhenEndorsementIsSkipped(t *testing.T) {
+	const (
+		running      = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"running","current_tag":"v1"}`
+		stopped      = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"stopped","current_tag":"v1"}`
+		neverStarted = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"created","current_tag":"v2"}`
+		debugStopped = `{"id":"` + testContainerID + `","name":"app","repo":"acme/app","status":"stopped","current_tag":"v1","debug":true}`
+		registry     = `{"id":"` + testContainerID + `","name":"app","config_name":"acme/app","status":"stopped","current_tag":"v1"}`
+		instance     = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify the instance once any existing endorsement expires, or right away if there is none.\n"
+		instances    = "Warning: with --mark-latest=false, Tinfoil won't publish or renew a fresh endorsement for v2. Clients won't be able to verify instances that move to it once any existing endorsement expires, or right away if there is none.\n"
+	)
+	createArgs := []string{"container", "create", "app", "--repo", "acme/app", "--tag", "v2", "--no-wait", "-o", "table"}
+	deployArgs := []string{"container", "deploy", testContainerID, "--no-wait", "-o", "table"}
+	updateArgs := []string{"container", "update", testContainerID, "--no-wait", "-o", "table"}
+	projectArgs := []string{"project", "update", "acme/app", "--tag", "v2", "-o", "table"}
+
+	for _, tt := range []struct {
+		name      string
+		container string
+		args      []string
+		want      string
+	}{
+		{name: "create opting out", args: append(createArgs, "--mark-latest=false"), want: instance},
+		{name: "create opting out with a relaxed value", args: append(createArgs, "--mark-latest=no"), want: instance},
+		{name: "create by default", args: createArgs},
+		{name: "create marking latest", args: append(createArgs, "--mark-latest=true")},
+		{name: "create in debug mode", args: append(createArgs, "--mark-latest=false", "--debug")},
+		{name: "create opting out with JSON output", args: append(createArgs, "--mark-latest=false", "-o", "json"), want: instance},
+		{name: "deploy of a new tag", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false"), want: instance},
+		{name: "deploy of a new tag with JSON output", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false", "-o", "json"), want: instance},
+		{name: "deploy of the saved tag", container: stopped, args: append(deployArgs, "--mark-latest=false")},
+		{name: "deploy of the current tag", container: stopped, args: append(deployArgs, "--tag", "v1", "--mark-latest=false")},
+		{name: "first deploy of the current tag", container: neverStarted, args: append(deployArgs, "--tag", "v2", "--mark-latest=false"), want: instance},
+		{name: "first deploy of the saved tag", container: neverStarted, args: append(deployArgs, "--mark-latest=false"), want: instance},
+		{name: "deploy marking latest", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=true")},
+		{name: "deploy by default", container: stopped, args: append(deployArgs, "--tag", "v2")},
+		{name: "deploy switching to debug", container: stopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false", "--debug=true")},
+		{name: "deploy of a saved debug container", container: debugStopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false")},
+		{name: "deploy leaving debug", container: debugStopped, args: append(deployArgs, "--tag", "v2", "--mark-latest=false", "--debug=false"), want: instance},
+		{name: "deploy of a registry config", container: registry, args: append(deployArgs, "--tag", "v2", "--mark-latest=false")},
+		{name: "update to a new tag", container: running, args: append(updateArgs, "--tag", "v2", "--mark-latest=false"), want: instance},
+		{name: "dry-run update to a new tag", container: running, args: append(updateArgs, "--tag", "v2", "--mark-latest=false", "--dry-run"), want: instance},
+		{name: "update keeping the tag", container: running, args: append(updateArgs, "--variable", "MODE=on", "--mark-latest=false")},
+		{name: "update to the current tag", container: running, args: append(updateArgs, "--tag", "v1", "--mark-latest=false")},
+		{name: "update marking latest", container: running, args: append(updateArgs, "--tag", "v2", "--mark-latest=true")},
+		{name: "update switching to debug", container: running, args: append(updateArgs, "--tag", "v2", "--mark-latest=false", "--debug=true")},
+		{name: "project update opting out", args: append(projectArgs, "--mark-latest=false"), want: instances},
+		{name: "project update by default", args: projectArgs},
+		{name: "project update marking latest", args: append(projectArgs, "--mark-latest=true")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commandState := newCommandFixture()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/api/containers/validate":
+					io.WriteString(w, `{"valid":true,"config":{}}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/projects":
+					io.WriteString(w, `[{"id":"project-1","repo":"acme/app"}]`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/"+testContainerID:
+					io.WriteString(w, tt.container)
+				case r.URL.Path == "/api/containers/"+testContainerID+"/update/plan":
+					writeTestUpdatePlan(t, w, r, testContainerID, "", updateStrategyBlueGreen)
+				case r.URL.Path == "/api/containers/projects/project-1/update/plan":
+					writeTestUpdatePlan(t, w, r, testContainerID, "project-1", updateStrategyBlueGreen)
+				case r.URL.Path == "/api/containers/projects/project-1/update":
+					io.WriteString(w, `{"results":[{"container_id":"`+testContainerID+`","name":"app","status":"updating"}]}`)
+				case r.Method == http.MethodPost:
+					io.WriteString(w, `{}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+
+			stderr, err := captureTestStderr(func() error {
+				_, err := captureTestStdout(func() error { return executeLifecycleCLI(commandState, t, tt.args...) })
+				return err
+			})
+			if err != nil {
+				t.Fatalf("run command: %v", err)
+			}
+			if tt.want == "" && strings.Contains(string(stderr), "fresh endorsement") {
+				t.Fatalf("unexpected endorsement warning:\n%s", stderr)
+			}
+			if tt.want != "" && strings.Count(string(stderr), tt.want) != 1 {
+				t.Fatalf("stderr does not contain the warning %q once:\n%s", tt.want, stderr)
+			}
+		})
+	}
+}
+
+func TestEndorsementWarningKeepsJSONPlanOutputParseable(t *testing.T) {
+	for _, args := range [][]string{
+		{"container", "update", testContainerID, "--tag", "v2", "--mark-latest=false", "--no-wait", "-o", "json"},
+		{"project", "update", "acme/app", "--tag", "v2", "--mark-latest=false", "-o", "json"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			commandState := newCommandFixture()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/containers/projects":
+					io.WriteString(w, `[{"id":"project-1","repo":"acme/app"}]`)
+				case r.Method == http.MethodGet:
+					io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","repo":"acme/app","status":"running","current_tag":"v1"}`)
+				case r.URL.Path == "/api/containers/projects/project-1/update/plan":
+					writeTestUpdatePlan(t, w, r, testContainerID, "project-1", updateStrategyBlueGreen)
+				case strings.HasSuffix(r.URL.Path, "/update/plan"):
+					writeTestUpdatePlan(t, w, r, testContainerID, "", updateStrategyBlueGreen)
+				case r.URL.Path == "/api/containers/projects/project-1/update":
+					io.WriteString(w, `{"results":[{"container_id":"`+testContainerID+`","name":"app","status":"updating"}]}`)
+				default:
+					io.WriteString(w, `{}`)
+				}
+			}))
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+
+			stderr, err := captureTestStderr(func() error {
+				_, err := captureTestStdout(func() error { return executeLifecycleCLI(commandState, t, args...) })
+				return err
+			})
+			if err != nil {
+				t.Fatalf("run command: %v", err)
+			}
+			if !json.Valid(stderr) || !strings.Contains(string(stderr), `"mark_latest_release":false`) {
+				t.Fatalf("stderr is not the JSON plan alone:\n%s", stderr)
+			}
+		})
+	}
+}
+
 func TestPromoteReleaseFlagsRequireValues(t *testing.T) {
 	commandState := newCommandFixture()
 
