@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 const managedKindAnnotation = "managed-kind"
@@ -373,9 +375,20 @@ func creationOwnerKey(publicFile, identity string) (ssh.PublicKey, error) {
 	return key, nil
 }
 
-// defaultOwnerKey is the public key of the first key file OpenSSH would try.
+// defaultOwnerKey is the first key OpenSSH would offer: its agent's, then its key files'.
 func defaultOwnerKey() (ssh.PublicKey, error) {
-	_, keyFiles := sshIdentities()
+	agentSocket, keyFiles := sshIdentities()
+	if conn, err := net.Dial("unix", agentSocket); err == nil {
+		keys, _ := agent.NewClient(conn).List()
+		conn.Close()
+		for _, key := range keys {
+			if public, err := ssh.ParsePublicKey(key.Blob); err == nil {
+				if _, certificate := public.(*ssh.Certificate); !certificate {
+					return public, nil
+				}
+			}
+		}
+	}
 	for _, file := range keyFiles {
 		if key, err := creationOwnerKey(file+".pub", ""); err == nil {
 			return key, nil

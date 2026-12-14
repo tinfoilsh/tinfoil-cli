@@ -548,12 +548,34 @@ func measuredOwner(value string) (ssh.PublicKey, error) {
 	return key, nil
 }
 
-// A public identity file selects an ssh-agent key without copying its private key.
+// The agent goes first, as in OpenSSH, so a key it holds needs no passphrase; a public identity file selects an ssh-agent key without copying its private key.
 func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(), error) {
 	close := func() {}
 	public, err := measuredOwner(owner)
 	if err != nil {
 		return nil, "", close, err
+	}
+	agentState := "no ssh-agent is running"
+	if socket := s.AgentSocket; socket != "" {
+		agentState = "ssh-agent is unreachable"
+		conn, dialErr := net.Dial("unix", socket)
+		if dialErr == nil {
+			signers, signersErr := agent.NewClient(conn).Signers()
+			if signersErr == nil {
+				agentState = "ssh-agent doesn't hold it"
+			}
+			for _, signer := range signers {
+				if bytes.Equal(signer.PublicKey().Marshal(), public.Marshal()) {
+					path := filepath.Join(dir, "owner.pub")
+					if err := statefile.Replace(path, ssh.MarshalAuthorizedKey(public)); err != nil {
+						conn.Close()
+						return nil, "", close, err
+					}
+					return signer, path, func() { conn.Close() }, nil
+				}
+			}
+			conn.Close()
+		}
 	}
 	home, err := s.Home()
 	if err != nil {
@@ -609,28 +631,6 @@ func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(
 			skipped = append(skipped, path+" holds a different key")
 		} else {
 			skipped = append(skipped, path+" is not a private key")
-		}
-	}
-	agentState := "no ssh-agent is running"
-	if socket := s.AgentSocket; socket != "" {
-		agentState = "ssh-agent is unreachable"
-		conn, dialErr := net.Dial("unix", socket)
-		if dialErr == nil {
-			signers, signersErr := agent.NewClient(conn).Signers()
-			if signersErr == nil {
-				agentState = "ssh-agent doesn't hold it"
-			}
-			for _, signer := range signers {
-				if bytes.Equal(signer.PublicKey().Marshal(), public.Marshal()) {
-					path := filepath.Join(dir, "owner.pub")
-					if err := statefile.Replace(path, ssh.MarshalAuthorizedKey(public)); err != nil {
-						conn.Close()
-						return nil, "", close, err
-					}
-					return signer, path, func() { conn.Close() }, nil
-				}
-			}
-			conn.Close()
 		}
 	}
 	return nil, "", close, NoLocalKeys(fmt.Sprintf("%s is owned by SSH key %s, which this machine doesn't have (%s); pass --identity PATH or ssh-add the key",
