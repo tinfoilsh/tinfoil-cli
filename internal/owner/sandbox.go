@@ -341,7 +341,7 @@ func (s *Sandbox) close() {
 }
 
 // monitorJump is the hop through the Monitor. It must present the device key:
-// the Monitor gives its owner key (by default the user's ~/.ssh/id_ed25519)
+// the Monitor gives its owner key (by default one of the user's ~/.ssh keys)
 // an owner-only session that cannot open routes to sandboxes, and that key is
 // usually in ssh-agent. The device key is an unencrypted file, so the hop needs
 // no agent.

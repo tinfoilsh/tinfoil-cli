@@ -25,7 +25,7 @@ func newSshKeyCommand(newClient authenticatedClientFactory, outputOpts *outputOp
 		Use:     "ssh-key",
 		Aliases: []string{"ssh-keys"},
 		Short:   "Manage SSH keys",
-		Long:    "Container keys open debug containers. Bunker keys (--bunker, Ed25519) can own bunkers and Perimeters.",
+		Long:    "Container keys open debug containers. Bunker keys (--bunker) can own bunkers and Perimeters.",
 	}
 	sshKeyCmd.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	sshKeyCmd.PersistentFlags().BoolVar(&sshKeyOpts.sshKeySandbox, "bunker", false, "Use the bunker and Perimeter key list instead of container debug keys")
