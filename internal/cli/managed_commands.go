@@ -339,43 +339,49 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 		}
 		return "tmk", public, nil
 	}
-	owner, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
+	key, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
 	if err != nil {
 		return "", "", err
 	}
-	return "umk", owner, nil
+	fmt.Fprintf(streams.err, "Owner key: %s %s\n", key.Type(), ssh.FingerprintSHA256(key))
+	return "umk", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
-func creationOwnerKey(publicFile, identity string) (string, error) {
+func creationOwnerKey(publicFile, identity string) (ssh.PublicKey, error) {
 	if publicFile == "" && identity != "" {
 		publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
 	}
-	if publicFile == "" || strings.HasPrefix(publicFile, "~/") {
+	if publicFile == "" {
+		return defaultOwnerKey()
+	}
+	if strings.HasPrefix(publicFile, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", err
-		}
-		if publicFile == "" {
-			publicFile = "~/.ssh/" + owner.DefaultIdentities[0] + ".pub"
-			for _, name := range owner.DefaultIdentities {
-				if _, err := os.Stat(filepath.Join(home, ".ssh", name+".pub")); err == nil {
-					publicFile = "~/.ssh/" + name + ".pub"
-					break
-				}
-			}
+			return nil, err
 		}
 		publicFile = filepath.Join(home, publicFile[2:])
 	}
 	raw, err := os.ReadFile(publicFile)
 	if err != nil {
-		return "", fmt.Errorf("read owner public key: %w; select a public key with --owner-public-key FILE", err)
+		return nil, fmt.Errorf("read owner public key: %w; select a public key with --owner-public-key FILE", err)
 	}
 
 	key, _, options, rest, err := ssh.ParseAuthorizedKey(raw)
 	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
-		return "", errors.New("owner must be one SSH public key without authorized_keys options")
+		return nil, errors.New("owner must be one SSH public key without authorized_keys options")
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
+	return key, nil
+}
+
+// defaultOwnerKey is the public key of the first key file OpenSSH would try.
+func defaultOwnerKey() (ssh.PublicKey, error) {
+	_, keyFiles := sshIdentities()
+	for _, file := range keyFiles {
+		if key, err := creationOwnerKey(file+".pub", ""); err == nil {
+			return key, nil
+		}
+	}
+	return nil, errors.New("found no SSH public key; select one with --owner-public-key FILE")
 }
 
 func managedRepo(kind string) string {

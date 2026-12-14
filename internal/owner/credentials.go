@@ -548,9 +548,6 @@ func measuredOwner(value string) (ssh.PublicKey, error) {
 	return key, nil
 }
 
-// DefaultIdentities are the key files in ~/.ssh that OpenSSH tries when none is given, Ed25519 first.
-var DefaultIdentities = []string{"id_ed25519", "id_ecdsa", "id_ecdsa_sk", "id_ed25519_sk", "id_rsa"}
-
 // A public identity file selects an ssh-agent key without copying its private key.
 func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(), error) {
 	close := func() {}
@@ -562,10 +559,7 @@ func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(
 	if err != nil {
 		return nil, "", close, err
 	}
-	paths := []string{s.IdentityFile}
-	for _, name := range DefaultIdentities {
-		paths = append(paths, filepath.Join(home, ".ssh", name))
-	}
+	paths := append([]string{s.IdentityFile}, s.KeyFiles...)
 	var skipped []string
 	for i, path := range paths {
 		if path == "" {
