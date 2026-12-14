@@ -541,9 +541,9 @@ func measuredOwner(value string) (ssh.PublicKey, error) {
 		}
 		return ssh.NewPublicKey(ed25519.PublicKey(raw))
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
-	if err != nil || authorizedKeyLine(key) != value {
-		return nil, errors.New("workload requires one measured SSH owner public key without options or a comment")
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("workload requires one measured SSH owner public key without options")
 	}
 	return key, nil
 }

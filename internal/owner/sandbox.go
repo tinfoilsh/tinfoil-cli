@@ -247,7 +247,9 @@ func (s *Sandbox) attestDirect(ctx context.Context, cp *controlplane.Client, pin
 // measures the owner key that owner gave, and uses a Perimeter only as the hop to its SSH.
 func (service *Service) MemberSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target, perimeter *Workload, owner string, verifier Verifier) (*Sandbox, error) {
 	row := target.Container
-	if target.Environment[SandboxOwnerEnv] != owner {
+	measured, err := measuredOwner(target.Environment[SandboxOwnerEnv])
+	given, givenErr := measuredOwner(owner)
+	if err != nil || givenErr != nil || !bytes.Equal(measured.Marshal(), given.Marshal()) {
 		return nil, fmt.Errorf("bunker %s does not measure the owner key you were given", row.Name)
 	}
 	if _, err := SandboxBinding(scope, target); err != nil {
