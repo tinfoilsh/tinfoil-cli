@@ -80,12 +80,13 @@ func (c *ownerChannel) handshake(ctx context.Context, signer ssh.Signer, session
 	if err != nil {
 		return err
 	}
-	signature, err := signer.Sign(rand.Reader, append([]byte(ownerSessionContext), hs.ChannelBinding()...))
+	signature, err := sshSignature(signer, append([]byte(ownerSessionContext), hs.ChannelBinding()...))
 	if err != nil {
 		return err
 	}
 	hello := maps.Clone(session.hello)
-	hello["key"], hello["signature"] = authorizedKeyLine(signer.PublicKey()), signature.Blob
+	// Perimeters and bunkers released before ssh_signature check only this bare blob; drop it once none run.
+	hello["key"], hello["ssh_signature"], hello["signature"] = authorizedKeyLine(signer.PublicKey()), ssh.Marshal(signature), signature.Blob
 	data, err := json.Marshal(hello)
 	if err != nil {
 		return err
@@ -171,4 +172,12 @@ func (c *ownerChannel) call(ctx context.Context, path string, input, out any) er
 		return fmt.Errorf("owner call returned HTTP %d: %s", reply.Status, bytes.TrimSpace(reply.Body))
 	}
 	return json.Unmarshal(reply.Body, out)
+}
+
+// sshSignature signs data, using SHA-512 rather than SHA-1 for an RSA key.
+func sshSignature(signer ssh.Signer, data []byte) (*ssh.Signature, error) {
+	if rsa, ok := signer.(ssh.AlgorithmSigner); ok && signer.PublicKey().Type() == ssh.KeyAlgoRSA {
+		return rsa.SignWithAlgorithm(rand.Reader, data, ssh.KeyAlgoRSASHA512)
+	}
+	return signer.Sign(rand.Reader, data)
 }

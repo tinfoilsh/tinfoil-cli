@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 const managedKindAnnotation = "managed-kind"
@@ -281,7 +283,7 @@ with those, storage keys are created on first open and kept only on that machine
 		},
 	}
 	cmd.Flags().StringVar(&tag, "tag", "", "Published release tag [required]")
-	cmd.Flags().StringVar(&publicKey, "owner-public-key", "", "Use your own Ed25519 public key file instead of synced keys")
+	cmd.Flags().StringVar(&publicKey, "owner-public-key", "", "Use your own SSH public key file instead of synced keys")
 	cmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return after creation without following boot progress")
 	if kind == "bunker" {
 		cmd.Flags().StringVar(&monitor, "perimeter", "", "Perimeter name or ID (required when more than one exists)")
@@ -339,37 +341,60 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 		}
 		return "tmk", public, nil
 	}
-	owner, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
+	key, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
 	if err != nil {
 		return "", "", err
 	}
-	return "umk", owner, nil
+	fmt.Fprintf(streams.err, "Owner key: %s %s\n", key.Type(), ssh.FingerprintSHA256(key))
+	return "umk", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
-func creationOwnerKey(publicFile, identity string) (string, error) {
+func creationOwnerKey(publicFile, identity string) (ssh.PublicKey, error) {
+	if publicFile == "" && identity != "" {
+		publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
+	}
 	if publicFile == "" {
-		publicFile = "~/.ssh/id_ed25519.pub"
-		if identity != "" {
-			publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
-		}
+		return defaultOwnerKey()
 	}
 	if strings.HasPrefix(publicFile, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		publicFile = filepath.Join(home, publicFile[2:])
 	}
 	raw, err := os.ReadFile(publicFile)
 	if err != nil {
-		return "", fmt.Errorf("read owner public key: %w; select an Ed25519 public key with --owner-public-key FILE", err)
+		return nil, fmt.Errorf("read owner public key: %w; select a public key with --owner-public-key FILE", err)
 	}
 
 	key, _, options, rest, err := ssh.ParseAuthorizedKey(raw)
-	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 || key.Type() != ssh.KeyAlgoED25519 {
-		return "", errors.New("owner must be one Ed25519 SSH public key without authorized_keys options")
+	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+		return nil, errors.New("owner must be one SSH public key without authorized_keys options")
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
+	return key, nil
+}
+
+// defaultOwnerKey is the first key OpenSSH would offer: its agent's, then its key files'.
+func defaultOwnerKey() (ssh.PublicKey, error) {
+	agentSocket, keyFiles := sshIdentities()
+	if conn, err := net.Dial("unix", agentSocket); err == nil {
+		keys, _ := agent.NewClient(conn).List()
+		conn.Close()
+		for _, key := range keys {
+			if public, err := ssh.ParsePublicKey(key.Blob); err == nil {
+				if _, certificate := public.(*ssh.Certificate); !certificate {
+					return public, nil
+				}
+			}
+		}
+	}
+	for _, file := range keyFiles {
+		if key, err := creationOwnerKey(file+".pub", ""); err == nil {
+			return key, nil
+		}
+	}
+	return nil, errors.New("found no SSH public key; select one with --owner-public-key FILE")
 }
 
 func managedRepo(kind string) string {

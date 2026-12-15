@@ -16,6 +16,7 @@ type Service struct {
 	ConfigPath   string
 	Home         func() (string, error)
 	IdentityFile string
+	KeyFiles     []string
 	AgentSocket  string
 	BundleKey    func(userID string) (keybundle.Context, []byte, error)
 	ActiveGrant  func(func() error) error

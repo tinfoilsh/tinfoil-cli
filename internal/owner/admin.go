@@ -2,14 +2,14 @@ package owner
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/hpke"
-	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -39,24 +39,19 @@ func (m *Monitor) membership(id string) (string, *bunkerGrant) {
 	if m == nil || !m.keys.member {
 		return "", nil
 	}
-	own := authorizedKeyLine(m.keys.signer.PublicKey())
-	for member, identity := range m.view.Config.Identities {
-		if identity.Key != own {
-			continue
-		}
-		for _, table := range memberTables {
-			var members, bunkers map[string]json.RawMessage
-			json.Unmarshal(m.view.Config.Data[table], &members)
-			json.Unmarshal(members[member], &bunkers)
-			for name, record := range bunkers {
-				var plain string
-				var grant bunkerGrant
-				if json.Unmarshal(record, &plain) == nil && plain == id {
-					return name, nil
-				}
-				if json.Unmarshal(record, &grant) == nil && grant.ID == id {
-					return name, &grant
-				}
+	member := m.identityOf(authorizedKeyLine(m.keys.signer.PublicKey()))
+	for _, table := range memberTables {
+		var members, bunkers map[string]json.RawMessage
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		json.Unmarshal(members[member], &bunkers)
+		for name, record := range bunkers {
+			var plain string
+			var grant bunkerGrant
+			if json.Unmarshal(record, &plain) == nil && plain == id {
+				return name, nil
+			}
+			if json.Unmarshal(record, &grant) == nil && grant.ID == id {
+				return name, &grant
 			}
 		}
 	}
@@ -105,22 +100,56 @@ func (m *Monitor) adminKeys(name string, grant *bunkerGrant, owner, instance str
 		monitorIdentitySeed: keys.MonitorIdentitySeed, storageKey: keys.DiskKey, grant: grant.Unlock}, nil
 }
 
+// endorse signs, as the Perimeter's owner, that the bunker holding agent measures owner, and names that bunker.
+// Both are empty when the Perimeter does not know the bunker or this user's key cannot sign as its owner.
+func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err error) {
+	if m == nil || agent == "" {
+		return "", "", nil
+	}
+	if name = m.identityOf(agent); name == "" {
+		return "", "", nil
+	}
+	signature, err := sshSignature(m.keys.signer, []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")))
+	if err != nil {
+		return "", "", err
+	}
+	if endorsement = base64.RawURLEncoding.EncodeToString(ssh.Marshal(signature)); !endorsed(endorsement, name, owner, m.owner) {
+		return "", "", nil
+	}
+	return name, endorsement, nil
+}
+
+// recordMember notes on the Perimeter that the identity holding key was added to the bunker it knows by
+// name, which is how that member finds the bunker. It reports whether key is a member or trusted device there.
+func (m *Monitor) recordMember(ctx context.Context, key, name, id string) (bool, error) {
+	member := m.identityOf(key)
+	for _, table := range memberTables {
+		var members map[string]json.RawMessage
+		json.Unmarshal(m.view.Config.Data[table], &members)
+		record, ok := members[member]
+		if !ok {
+			continue
+		}
+		bunkers := map[string]json.RawMessage{}
+		json.Unmarshal(record, &bunkers)
+		plain, _ := json.Marshal(id)
+		var grant struct {
+			ID string `json:"id"`
+		}
+		if bytes.Equal(bunkers[name], plain) || json.Unmarshal(bunkers[name], &grant) == nil && grant.ID == id {
+			return true, nil
+		}
+		bunkers[name] = plain
+		return true, m.edit(ctx, map[string]any{"path": []string{"data", table, member}, "value": bunkers})
+	}
+	return false, nil
+}
+
 // endorsed reports whether the Perimeter's owner signed that the bunker it knows by name measures owner.
 func endorsed(signature, name, owner, perimeterOwner string) bool {
-	key, _ := measuredOwner(perimeterOwner)
-	verifier, ok := key.(ssh.CryptoPublicKey)
+	key, keyErr := measuredOwner(perimeterOwner)
 	raw, err := keybundle.DecodeBase64URL(signature, -1)
-	if !ok || err != nil {
-		return false
-	}
-	message := []byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00"))
-	switch public := verifier.CryptoPublicKey().(type) {
-	case ed25519.PublicKey:
-		return ed25519.Verify(public, message, raw)
-	case *ecdsa.PublicKey:
-		digest, half := sha512.Sum384(message), len(raw)/2
-		return half == (public.Params().BitSize+7)/8 && len(raw) == 2*half &&
-			ecdsa.Verify(public, digest[:], new(big.Int).SetBytes(raw[:half]), new(big.Int).SetBytes(raw[half:]))
-	}
-	return false
+	var parsed ssh.Signature
+	return keyErr == nil && err == nil && ssh.Unmarshal(raw, &parsed) == nil &&
+		key.Verify([]byte(strings.Join([]string{bunkerEndorsement, name, owner}, "\x00")), &parsed) == nil
 }

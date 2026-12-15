@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -20,7 +22,31 @@ func removeExportedKeys() error {
 	if err != nil {
 		return err
 	}
-	return owner.RemoveExportedKeys(path, os.Getenv("SSH_AUTH_SOCK"))
+	agentSocket, _ := sshIdentities()
+	return owner.RemoveExportedKeys(path, agentSocket)
+}
+
+// sshDefaultsHost matches only wildcard Host blocks, so ssh -G reports a user's general key settings.
+const sshDefaultsHost = "tinfoil.invalid"
+
+// sshIdentities is the agent socket and key files OpenSSH would use, as the user's ssh_config sets them.
+func sshIdentities() (agentSocket string, keyFiles []string) {
+	agentSocket = os.Getenv("SSH_AUTH_SOCK")
+	out, _ := exec.Command("ssh", "-G", sshDefaultsHost).Output()
+	for line := range strings.Lines(string(out)) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch {
+		case key == "identityfile":
+			keyFiles = append(keyFiles, value)
+		case key == "identityagent" && value == "none":
+			agentSocket = ""
+		case key == "identityagent" && (value == "SSH_AUTH_SOCK" || strings.HasPrefix(value, "$")):
+			agentSocket = os.Getenv(strings.TrimPrefix(value, "$"))
+		case key == "identityagent":
+			agentSocket = value
+		}
+	}
+	return agentSocket, keyFiles
 }
 
 func ownerService(streams commandIO, identityOpts *identityOptions, cp *cpClient) (*owner.Service, error) {
@@ -32,7 +58,8 @@ func ownerService(streams commandIO, identityOpts *identityOptions, cp *cpClient
 	if err != nil {
 		return nil, err
 	}
-	s := &owner.Service{ConfigPath: path, Home: os.UserHomeDir, IdentityFile: identityOpts.attestSSHIdentity, AgentSocket: os.Getenv("SSH_AUTH_SOCK")}
+	agentSocket, keyFiles := sshIdentities()
+	s := &owner.Service{ConfigPath: path, Home: os.UserHomeDir, IdentityFile: identityOpts.attestSSHIdentity, KeyFiles: keyFiles, AgentSocket: agentSocket}
 	s.ActiveGrant = func(write func() error) error { return credentials.WhileSignedIn(cp.login, write) }
 	s.BundleKey = func(user string) (keybundle.Context, []byte, error) {
 		dek, err := credentials.SyncedKey(cp.login, user)

@@ -84,7 +84,7 @@ func loadSSHKey(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
+	return authorizedKeyLine(signer.PublicKey()), nil
 }
 
 func loadSigner(path string) (ssh.Signer, error) {
@@ -300,7 +300,7 @@ func (s *Service) resolveResourceKeys(ctx context.Context, cp *controlplane.Clie
 }
 
 // A member's key is one it joined the Perimeter with on the web; its unlock key opens only an admin's slot.
-func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope Scope, id, owner string) (*resourceKeys, error) {
+func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope Scope, id, owner, dir string) (*resourceKeys, error) {
 	mk, err := s.newMKSession(cp, scope)
 	if err != nil {
 		return nil, err
@@ -319,7 +319,26 @@ func (s *Service) memberKeys(ctx context.Context, cp *controlplane.Client, scope
 	if keys.ownerPrivate, err = keybundle.OwnerKey(keys.ownerSeed); err != nil {
 		return nil, err
 	}
-	keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate)
+	if keys.signer, err = ssh.NewSignerFromKey(keys.ownerPrivate); err != nil || s.IdentityFile == "" {
+		return keys, err
+	}
+	// --identity logs in with an SSH key of the member's own; the saved key still names the owner they joined.
+	path := strings.TrimSuffix(s.IdentityFile, ".pub") + ".pub"
+	if home, err := s.Home(); err == nil && strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, path[2:])
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return keys, fmt.Errorf("--identity needs its public key beside it: %w", err)
+	}
+	public, _, _, _, err := ssh.ParseAuthorizedKey(raw)
+	if err != nil {
+		return keys, fmt.Errorf("%s: %w", path, err)
+	}
+	if keys.signer, keys.identity, keys.closeSigner, err = s.userSigner("--identity", authorizedKeyLine(public), dir); err != nil {
+		// A missing key must not read as NoLocalKeys, which sends the caller on to open the Perimeter as its owner.
+		err = errors.New(err.Error())
+	}
 	return keys, err
 }
 
@@ -462,7 +481,7 @@ func ensureSSHKey(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
+	return authorizedKeyLine(signer.PublicKey()), nil
 }
 
 // A supplied seed must match the saved identity; otherwise concurrent creators
@@ -522,27 +541,49 @@ func measuredOwner(value string) (ssh.PublicKey, error) {
 		}
 		return ssh.NewPublicKey(ed25519.PublicKey(raw))
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
-	if err != nil || authorizedKeyLine(key) != value {
-		return nil, errors.New("workload requires one measured SSH owner public key without options or a comment")
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("workload requires one measured SSH owner public key without options")
 	}
 	return key, nil
 }
 
-// A public identity file selects an ssh-agent key without copying its private key.
+// The agent goes first, as in OpenSSH, so a key it holds needs no passphrase; a public identity file selects an ssh-agent key without copying its private key.
 func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(), error) {
 	close := func() {}
 	public, err := measuredOwner(owner)
 	if err != nil {
 		return nil, "", close, err
 	}
+	agentState := "no ssh-agent is running"
+	if socket := s.AgentSocket; socket != "" {
+		agentState = "ssh-agent is unreachable"
+		conn, dialErr := net.Dial("unix", socket)
+		if dialErr == nil {
+			signers, signersErr := agent.NewClient(conn).Signers()
+			if signersErr == nil {
+				agentState = "ssh-agent doesn't hold it"
+			}
+			for _, signer := range signers {
+				if bytes.Equal(signer.PublicKey().Marshal(), public.Marshal()) {
+					path := filepath.Join(dir, "owner.pub")
+					if err := statefile.Replace(path, ssh.MarshalAuthorizedKey(public)); err != nil {
+						conn.Close()
+						return nil, "", close, err
+					}
+					return signer, path, func() { conn.Close() }, nil
+				}
+			}
+			conn.Close()
+		}
+	}
 	home, err := s.Home()
 	if err != nil {
 		return nil, "", close, err
 	}
-	paths := []string{s.IdentityFile, filepath.Join(home, ".ssh", "id_ed25519")}
+	paths := append([]string{s.IdentityFile}, s.KeyFiles...)
 	var skipped []string
-	for _, path := range paths {
+	for i, path := range paths {
 		if path == "" {
 			continue
 		}
@@ -555,7 +596,9 @@ func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(
 		}
 		raw, readErr := os.ReadFile(path)
 		if readErr != nil {
-			skipped = append(skipped, readErr.Error())
+			if i == 0 || !errors.Is(readErr, os.ErrNotExist) {
+				skipped = append(skipped, readErr.Error())
+			}
 			continue
 		}
 		signer, parseErr := ssh.ParsePrivateKey(raw)
@@ -588,28 +631,6 @@ func (s *Service) userSigner(name, owner, dir string) (ssh.Signer, string, func(
 			skipped = append(skipped, path+" holds a different key")
 		} else {
 			skipped = append(skipped, path+" is not a private key")
-		}
-	}
-	agentState := "no ssh-agent is running"
-	if socket := s.AgentSocket; socket != "" {
-		agentState = "ssh-agent is unreachable"
-		conn, dialErr := net.Dial("unix", socket)
-		if dialErr == nil {
-			signers, signersErr := agent.NewClient(conn).Signers()
-			if signersErr == nil {
-				agentState = "ssh-agent doesn't hold it"
-			}
-			for _, signer := range signers {
-				if bytes.Equal(signer.PublicKey().Marshal(), public.Marshal()) {
-					path := filepath.Join(dir, "owner.pub")
-					if err := statefile.Replace(path, ssh.MarshalAuthorizedKey(public)); err != nil {
-						conn.Close()
-						return nil, "", close, err
-					}
-					return signer, path, func() { conn.Close() }, nil
-				}
-			}
-			conn.Close()
 		}
 	}
 	return nil, "", close, NoLocalKeys(fmt.Sprintf("%s is owned by SSH key %s, which this machine doesn't have (%s); pass --identity PATH or ssh-add the key",

@@ -108,7 +108,7 @@ func (s *Service) OpenSandbox(ctx context.Context, scope Scope, cp *controlplane
 	case grant != nil:
 		keys, err = monitor.adminKeys(name, grant, owner, *binding.InstanceID)
 	case name != "":
-		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
+		keys = &resourceKeys{service: s, mode: "tmk", member: true, signer: monitor.keys.signer, identity: monitor.keys.identity, ownerSeed: bytes.Clone(monitor.keys.ownerSeed)}
 	default:
 		keys, err = s.resolveResourceKeys(ctx, cp, scope, row, owner, "sandbox", binding, dir, true)
 	}
@@ -168,7 +168,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 		}
 	}
 	identity := keys.identity
-	if keys.mode == "tmk" {
+	if identity == "" && keys.mode == "tmk" {
 		if identity, err = service.exportTMKIdentity(dir, keys.ownerSeed); err != nil {
 			return nil, err
 		}
@@ -220,7 +220,7 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 				ownerSession{perimeter, monitorOwnerProtocol, map[string]any{"open": "relay", "instance_id": s.owner.instance}},
 				ownerSession{bunker, sandboxOwnerProtocol, map[string]any{"open": "rpc", "grant": keys.grant}})
 		}
-		s.profile.Jump.IdentityFile = identity
+		s.profile.Jump.IdentityFile, s.profile.Jump.NoAgent = identity, keys.identity == ""
 	}
 	return s, nil
 }
@@ -247,7 +247,9 @@ func (s *Sandbox) attestDirect(ctx context.Context, cp *controlplane.Client, pin
 // measures the owner key that owner gave, and uses a Perimeter only as the hop to its SSH.
 func (service *Service) MemberSandbox(ctx context.Context, scope Scope, cp *controlplane.Client, target, perimeter *Workload, owner string, verifier Verifier) (*Sandbox, error) {
 	row := target.Container
-	if target.Environment[SandboxOwnerEnv] != owner {
+	measured, err := measuredOwner(target.Environment[SandboxOwnerEnv])
+	given, givenErr := measuredOwner(owner)
+	if err != nil || givenErr != nil || !bytes.Equal(measured.Marshal(), given.Marshal()) {
 		return nil, fmt.Errorf("bunker %s does not measure the owner key you were given", row.Name)
 	}
 	if _, err := SandboxBinding(scope, target); err != nil {
@@ -339,7 +341,7 @@ func (s *Sandbox) close() {
 }
 
 // monitorJump is the hop through the Monitor. It must present the device key:
-// the Monitor gives its owner key (by default the user's ~/.ssh/id_ed25519)
+// the Monitor gives its owner key (by default one of the user's ~/.ssh keys)
 // an owner-only session that cannot open routes to sandboxes, and that key is
 // usually in ssh-agent. The device key is an unencrypted file, so the hop needs
 // no agent.
@@ -403,14 +405,24 @@ func (s *Sandbox) Enroll(ctx context.Context) error {
 }
 
 // Members adds or removes one SSH key, unless change is empty, and lists the keys that may log in besides the owner's.
-func (s *Sandbox) Members(ctx context.Context, change, key string) ([]string, error) {
-	path, input := sandboxMembersPath, any(nil)
+// An add through a Perimeter this user owns also endorses the bunker to its members and records it on the key's
+// identity there, which recorded reports.
+func (s *Sandbox) Members(ctx context.Context, change, key string) (keys []string, recorded bool, err error) {
+	path, input, name := sandboxMembersPath, any(nil), ""
 	if change != "" {
-		path, input = sandboxMembersPath+"/"+change, map[string]string{"key": key}
+		member := map[string]string{"key": key}
+		if change == "add" && s.keys.monitorIdentitySeed != nil {
+			if name, member["endorsement"], err = s.monitor.endorse(monitorIdentity(s.keys.monitorIdentitySeed), s.ownerKey); err != nil {
+				return nil, false, err
+			}
+		}
+		path, input = sandboxMembersPath+"/"+change, member
 	}
-	var keys []string
-	err := s.owner.call(ctx, path, input, &keys)
-	return keys, err
+	if err = s.owner.call(ctx, path, input, &keys); err != nil || name == "" {
+		return keys, false, err
+	}
+	recorded, err = s.monitor.recordMember(ctx, key, name, s.box.ID)
+	return keys, recorded, err
 }
 
 func (s *Sandbox) status(ctx context.Context) (sandboxStatus, error) {
