@@ -113,7 +113,7 @@ func (m *Monitor) endorse(agent, owner string) (name, endorsement string, err er
 	if err != nil {
 		return "", "", err
 	}
-	if endorsement = base64.RawURLEncoding.EncodeToString(signature); !endorsed(endorsement, name, owner, m.owner) {
+	if endorsement = base64.RawURLEncoding.EncodeToString(ssh.Marshal(signature)); !endorsed(endorsement, name, owner, m.owner) {
 		return "", "", nil
 	}
 	return name, endorsement, nil
