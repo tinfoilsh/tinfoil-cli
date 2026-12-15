@@ -25,6 +25,10 @@ const (
 	monitorOwnerEnv      = owner.MonitorOwnerEnv
 	monitorDeviceKeyName = owner.MonitorDeviceKeyName
 	monitorProfileFile   = owner.ProfileFile
+
+	// Sign-in providers such as Slack match redirect URLs by port, so the panel keeps one when it can.
+	monitorPanelAddress    = "127.0.0.1:49153"
+	monitorPanelAnyAddress = "127.0.0.1:0"
 )
 
 type accountScope owner.Scope
@@ -116,7 +120,7 @@ func newMonitorOpenCommand(newScope scopeClientFactory, identityOpts *identityOp
 			for _, failure := range relinkSandboxes(commandStreams(cmd), identityOpts, rootOpts, trustOpts, cmd.Context(), scope, cp, m, row.ID) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Could not re-link %v\n", failure)
 			}
-			return serveMonitorPanel(cmd, m, "127.0.0.1:0", openBrowser)
+			return serveMonitorPanel(cmd, m, monitorPanelAddress, openBrowser)
 		},
 	}
 	addTrustDangerousFlag(trustOpts, command)
@@ -127,6 +131,10 @@ func panelToken() string { return randomB64U(32) }
 
 func serveMonitorPanel(cmd *cobra.Command, monitor *monitorSession, address string, openBrowser func(string) error) error {
 	listener, err := net.Listen("tcp4", address)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s is taken, so the panel uses a random port; sign-ins that return to the usual port, like Slack's, will fail.\n", address)
+		listener, err = net.Listen("tcp4", monitorPanelAnyAddress)
+	}
 	if err != nil {
 		return err
 	}
