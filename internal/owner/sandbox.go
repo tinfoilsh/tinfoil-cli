@@ -206,18 +206,13 @@ func (service *Service) openSandbox(ctx context.Context, scope Scope, cp *contro
 		Jump: monitorJump(row.Name, address, portNumber, monitor.dir, monitor.hostKey, monitor.domain)}
 	if keys.grant != nil || keys.member {
 		// A bunker's SSH takes owner calls only from its owner, so a member's and an admin's go to its owner
-		// channel, which knows a member by its key and an admin by its grant. The Perimeter relays that channel.
+		// channel, which knows a member by its key and an admin by its grant. Controlplane relays that channel.
 		bunker, err := connection.EndorsedSessionKey(row.Domain, verified)
 		if err != nil {
 			return nil, err
 		}
-		perimeter, err := verifier.MonitorSession(monitor.domain, monitor.pin)
-		if err != nil {
-			return nil, err
-		}
 		s.owner.open = func(ctx context.Context) (*ownerChannel, error) {
-			return openOwnerChannel(ctx, "wss://"+monitor.domain+ownerSocketPath, keys.signer,
-				ownerSession{perimeter, monitorOwnerProtocol, map[string]any{"open": "relay", "instance_id": s.owner.instance}},
+			return openOwnerChannel(ctx, cp, row.ID, keys.signer,
 				ownerSession{bunker, sandboxOwnerProtocol, map[string]any{"open": "rpc", "grant": keys.grant}})
 		}
 		s.profile.Jump.IdentityFile, s.profile.Jump.NoAgent = identity, keys.identity == ""
