@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
@@ -79,8 +80,7 @@ A reboot rotates the key, so rerun this after one.`,
 					if attestSSHOpts.attestSSHInstall {
 						return s.install(commandStreams(cmd))
 					}
-					fmt.Fprintf(commandStreams(cmd).out, "%s\n# ~/.ssh/tinfoil/%s.known_hosts\n%s", s.profile.render(), s.profile.name, s.profile.pin())
-					return nil
+					return s.profile.printTo(commandStreams(cmd).out)
 				}
 			}
 			if identityOpts.bunkerOwner != "" {
@@ -90,8 +90,8 @@ A reboot rotates the key, so rerun this after one.`,
 			if profile.name == "" {
 				profile.name = target.name
 			}
-			if !sshProfileNamePattern.MatchString(profile.name) {
-				return fmt.Errorf("invalid profile name %q: use letters, digits, dots, dashes or underscores, starting with a letter or digit", profile.name)
+			if err := profile.validate(); err != nil {
+				return err
 			}
 			if profile.port > 65535 {
 				return fmt.Errorf("--ssh-port must be at most 65535 (got %d)", profile.port)
@@ -101,8 +101,7 @@ A reboot rotates the key, so rerun this after one.`,
 			}
 			fmt.Fprintln(commandStreams(cmd).err, "Attestation successful.")
 			if !attestSSHOpts.attestSSHInstall {
-				fmt.Fprintf(commandStreams(cmd).out, "%s\n# ~/.ssh/tinfoil/%s.known_hosts\n%s", profile.render(), profile.name, profile.pin())
-				return nil
+				return profile.printTo(commandStreams(cmd).out)
 			}
 			return profile.install(commandStreams(cmd), attestSSHOpts)
 		},
@@ -185,6 +184,33 @@ type sshProfile struct {
 	noAgent bool
 }
 
+// validate keeps every value a profile writes a single ssh_config word and its
+// name a file in ~/.ssh/tinfoil. Most of these values come from the
+// controlplane, and a line break in one would add directives such as Match exec.
+func (p sshProfile) validate() error {
+	if !sshProfileNamePattern.MatchString(p.name) {
+		return fmt.Errorf("invalid profile name %q: use letters, digits, dots, dashes or underscores, starting with a letter or digit", p.name)
+	}
+	for _, value := range []string{p.resourceID, p.hostName, p.user, p.hostKeyAlias} {
+		if strings.ContainsFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return fmt.Errorf("SSH profile %s has a value with whitespace or control characters: %q", p.name, value)
+		}
+	}
+	if p.jump != nil {
+		return p.jump.validate()
+	}
+	return nil
+}
+
+// printTo writes the profile and its pins for the user to install by hand.
+func (p sshProfile) printTo(out io.Writer) error {
+	if err := p.validate(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s\n# ~/.ssh/tinfoil/%s.known_hosts\n%s", p.render(), p.name, p.pin())
+	return nil
+}
+
 func (p sshProfile) render() string {
 	marker := ""
 	if p.resourceID != "" {
@@ -242,6 +268,9 @@ func (p sshProfile) install(streams commandIO, attestSSHOpts *attestSSHOptions) 
 }
 
 func (p sshProfile) installTo(home string, in io.Reader, out io.Writer, interactive, autoYes bool) error {
+	if err := p.validate(); err != nil {
+		return err
+	}
 	dir := filepath.Join(home, ".ssh", "tinfoil")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
