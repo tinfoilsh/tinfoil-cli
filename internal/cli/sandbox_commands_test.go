@@ -157,6 +157,20 @@ func TestSandboxDeleteKeepsCredentialsAndRemovesOwnedProfile(t *testing.T) {
 	require.NoFileExists(t, profile)
 }
 
+func TestSandboxDeleteKeepsFilesOutsideTheProfileDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh", "tinfoil"), 0o700))
+	outside := filepath.Join(home, ".ssh", "outside.known_hosts")
+	require.NoError(t, os.WriteFile(outside, []byte("pins"), 0o600))
+	scope := func(commandIO) (accountScope, *cpClient, error) {
+		return accountScope{ControlplaneURL: "https://cp.example", UserID: "owner"}, nil, nil
+	}
+	require.NoError(t, forgetSandbox(testStreams(), scope, "../outside", "11111111-1111-4111-8111-111111111111"))
+	require.FileExists(t, outside)
+}
+
 func TestContainedProfileJumpsThroughMonitorAndKeepsItsAlias(t *testing.T) {
 	program, err := exec.LookPath("ssh")
 	if err != nil {

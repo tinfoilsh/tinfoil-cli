@@ -255,6 +255,10 @@ func (service *Service) MemberSandbox(ctx context.Context, scope Scope, cp *cont
 	if _, err := SandboxBinding(scope, target); err != nil {
 		return nil, err
 	}
+	// An owner's ID is checked when its credential directory is resolved; a member keeps none.
+	if !resourceIDPattern.MatchString(row.ID) {
+		return nil, errors.New("invalid resource UUID")
+	}
 	s := &Sandbox{service: service, box: row}
 	stop := service.progress(SandboxVerifying, row.Domain)
 	host, err := s.attestDirect(ctx, cp, target.Pin, verifier)

@@ -453,7 +453,8 @@ func ownsSSHProfile(home, name, resource string) (bool, error) {
 
 // Remove the local SSH profile while keeping the saved keys.
 func forgetSandbox(streams commandIO, newScope scopeClientFactory, name, id string) error {
-	if id == "" {
+	// No profile is installed under a name that fails the pattern, and such a name could point outside ~/.ssh/tinfoil.
+	if id == "" || !sshProfileNamePattern.MatchString(name) {
 		return nil
 	}
 	scope, _, err := newScope(streams)

@@ -212,6 +212,54 @@ func TestInstallToYesFlagWritesInclude(t *testing.T) {
 	}
 }
 
+func TestUnsafeProfileIsNeitherInstalledNorPrinted(t *testing.T) {
+	const directive = "\nMatch exec true"
+	valid := func() sshProfile {
+		jump := sshProfile{name: "work.perimeter", hostName: "perimeter.example.com", port: 22, user: "device", hostKey: testHostKey(t), hostKeyAlias: "perimeter.example.com"}
+		return sshProfile{resourceID: "https://cp.example/org/user/11111111-1111-4111-8111-111111111111", name: "work", hostName: "work.example.com", port: 22, user: "sandbox", hostKey: testHostKey(t), hostKeyAlias: "work.example.com", jump: &jump}
+	}
+	cases := []struct {
+		name   string
+		change func(*sshProfile)
+	}{
+		{"name adds a directive", func(p *sshProfile) { p.name += directive + "\nHost work" }},
+		{"name leaves the profile directory", func(p *sshProfile) { p.name = "../config" }},
+		{"jump name", func(p *sshProfile) { p.jump.name += directive }},
+		{"resource", func(p *sshProfile) { p.resourceID += directive }},
+		{"host name", func(p *sshProfile) { p.hostName += directive }},
+		{"user", func(p *sshProfile) { p.user += directive }},
+		{"host key alias", func(p *sshProfile) { p.hostKeyAlias += directive }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			profile := valid()
+			tc.change(&profile)
+			var out bytes.Buffer
+			if err := profile.installTo(home, strings.NewReader(""), &out, false, true); err == nil {
+				t.Fatalf("installed an unsafe profile: %s", out.String())
+			}
+			if written, err := os.ReadDir(home); err != nil || len(written) != 0 {
+				t.Fatalf("install wrote %v (err=%v)", written, err)
+			}
+			out.Reset()
+			if err := profile.printTo(&out); err == nil || out.Len() != 0 {
+				t.Fatalf("printed an unsafe profile (err=%v): %s", err, out.String())
+			}
+		})
+	}
+
+	var out bytes.Buffer
+	if err := valid().printTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Host work\n", "  ProxyJump work.perimeter\n", "# ~/.ssh/tinfoil/work.known_hosts\nperimeter.example.com "} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("printed profile lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestConnectionProgressRepeatsAndStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var out bytes.Buffer

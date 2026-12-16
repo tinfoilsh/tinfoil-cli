@@ -300,6 +300,30 @@ func TestUnlockRequiresUnexpiredAttestationBeforeDial(t *testing.T) {
 	}
 }
 
+func TestMemberSandboxRequiresResourceUUID(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{})
+	}))
+	defer server.Close()
+	host, owner := testHostKey(t), authorizedLine(testSigner(t))
+	verifier := relayVerifier(func(verify.Pin, []byte, []byte) (connection.Evidence, error) {
+		return hostEvidence{host: host, expires: time.Now().Add(time.Hour)}, nil
+	})
+	scope := Scope{ControlplaneURL: server.URL, UserID: "member"}
+	open := func(id string) (*Sandbox, error) {
+		target := &Workload{Container: containerView{ID: id, Name: "work", Status: statusRunning, Domain: "work.example", SSHPort: 22042,
+			Volumes: map[string]string{SandboxWorkspaceSlot: "22222222-2222-4222-8222-222222222222"}},
+			Environment: map[string]string{SandboxOwnerEnv: owner, "SANDBOX_INSTANCE_ID": "33333333-3333-4333-8333-333333333333", "NO_MONITOR": "1"}}
+		return testService().MemberSandbox(t.Context(), scope, controlplane.New(server.URL, "test", server.Client(), nil), target, nil, owner, verifier)
+	}
+	s, err := open(id)
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"//member/"+id, s.Connection().ResourceID)
+	_, err = open(id + "\nMatch exec true")
+	require.ErrorContains(t, err, "invalid resource UUID")
+}
+
 func TestMonitorRestartRelinksOnlyAuthorizedSandboxes(t *testing.T) {
 	keys := &keyStateServer{}
 	const monitorID = "99999999-9999-4999-8999-999999999999"
