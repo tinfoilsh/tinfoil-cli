@@ -28,15 +28,6 @@ func AttestedHostKey(ctx context.Context, host string, verification Verification
 	return EndorsedHostKey(host, verified)
 }
 
-// AttestedSessionKey verifies host against source and returns its endorsed owner-session key.
-func AttestedSessionKey(ctx context.Context, host string, verification Verification) ([]byte, error) {
-	verified, err := attest(ctx, host, verification)
-	if err != nil {
-		return nil, err
-	}
-	return EndorsedSessionKey(host, verified)
-}
-
 func attest(ctx context.Context, host string, verification Verification) (Evidence, error) {
 	secure, err := NewClient(ctx, host, verification)
 	if err != nil {
