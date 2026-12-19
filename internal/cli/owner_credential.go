@@ -161,9 +161,13 @@ func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 			return nil, err
 		}
 	}
-	options, err := verification.Options()
+	verifier, err := verification.Verifier()
 	if err != nil {
 		return nil, err
 	}
-	return options.Verifier.VerifyV3(doc, nonce, pin)
+	report, err := verifier.VerifyV3(doc, nonce, pin)
+	if err != nil {
+		return nil, err
+	}
+	return report.VerifiedFacts, nil
 }
