@@ -75,7 +75,7 @@ func connectMonitorOwner(streams commandIO, identityOpts *identityOptions, rootO
 	if err != nil {
 		return nil, err
 	}
-	m, err := service.ConnectMonitor(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(row), restoreDevice, ownerVerifier{streams, rootOpts})
+	m, err := service.ConnectMonitor(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(row), restoreDevice, ownerVerifier{streams, rootOpts, nil})
 	if err != nil {
 		return nil, humanControlplaneError(err)
 	}

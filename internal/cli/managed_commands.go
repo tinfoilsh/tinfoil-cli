@@ -2,11 +2,10 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,25 +18,26 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 const managedKindAnnotation = "managed-kind"
 
-func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, group *cobra.Command) {
+func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClientFactory, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, rootOpts *rootOptions, group *cobra.Command) {
 	if group.Name() == "perimeter" {
-		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, "perimeter", "start")
+		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, "perimeter", "start")
 		start.Short = "Start a stopped or failed Perimeter"
 		group.AddCommand(start, newMonitorStopCmd(newScope, outputOpts), newMonitorDeleteCmd(newScope))
 	}
 	group.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	group.PersistentFlags().StringVar(&identityOpts.attestSSHIdentity, "identity", "", "Owner SSH identity file")
-	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "update")
+	update := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "update")
 	update.Long = "Review and apply a release update, switching traffic automatically. The shared update plan and downtime confirmation still apply, including with --no-wait."
-	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, group.Name(), "metrics")
+	metrics := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, group.Name(), "metrics")
 	group.AddCommand(update, metrics, newManagedCreateCmd(pollingOpts, newScope, identityOpts, outputOpts, &waitOptions{}, group.Name()))
 }
 
-func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, kind, name string) *cobra.Command {
+func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticatedClientFactory, outputOpts *outputOptions, rootOpts *rootOptions, kind, name string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: name + " [id|name]", Args: cobra.ExactArgs(1),
 		Annotations: map[string]string{managedKindAnnotation: kind},
@@ -54,10 +54,10 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 		opts := &containerUpdateOptions{}
 		cmd.Short = "Update a running " + kind + " to a new tag or configuration"
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, wait, cmd, args)
+			return runContainerUpdate(pollingOpts, newClient, opts, outputOpts, rootOpts, wait, cmd, args)
 		}
 		cmd.Flags().StringVar(&opts.updateTag, "tag", "", "Release tag to update to")
-		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan, including any downtime")
+		cmd.Flags().BoolVar(&opts.updateYes, "yes", false, "Approve the update plan without prompting")
 	case "metrics":
 		opts := &containerMetricsOptions{}
 		cmd.Short = "Show " + kind + " resource metrics"
@@ -73,7 +73,7 @@ func newManagedContainerCmd(pollingOpts *pollingOptions, newClient authenticated
 }
 
 func checkManagedKind(kind string, row containerView) error {
-	if kind != "" && (row.Repo != managedRepo(kind) || row.Debug) {
+	if kind != "" && (row.Repo != managedRepo(kind) && (kind != "bunker" || !isSandboxRow(row)) || row.Debug) {
 		return fmt.Errorf("%s is not a production %s", row.Name, kind)
 	}
 	return nil
@@ -103,7 +103,7 @@ func resolveOwnMonitor(scope accountScope, client *cpClient, identifier string) 
 		return nil, nil, err
 	}
 	sandboxes := slices.DeleteFunc(rows, func(row containerView) bool {
-		return row.Repo != defaultSandboxRepo || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
+		return !isSandboxRow(row) || row.ClerkUserID != monitor.ClerkUserID || !routesThrough(row, monitor.ID)
 	})
 	return monitor, sandboxes, nil
 }
@@ -201,8 +201,8 @@ func newMonitorDeleteCmd(newScope scopeClientFactory) *cobra.Command {
 }
 
 func newManagedCreateCmd(pollingOpts *pollingOptions, newScope scopeClientFactory, identityOpts *identityOptions, outputOpts *outputOptions, waitOpts *waitOptions, kind string) *cobra.Command {
-	var tag, publicKey, monitor, workspace string
-	var workspaceSize int
+	var tag, publicKey, monitor, workspace, host string
+	var workspaceSize, cpus, memoryGB, gpus int
 	var noPerimeter bool
 	cmd := &cobra.Command{
 		Use: "create NAME", Short: "Create a confidential " + kind + " and follow its deployment", Args: cobra.ExactArgs(1),
@@ -215,9 +215,6 @@ with those, storage keys are created on first open and kept only on that machine
 			sizeChosen := cmd.Flags().Changed("workspace-size")
 			if sizeChosen && workspace != "" {
 				return errors.New("--workspace-size cannot be combined with --workspace; a reused workspace keeps its size")
-			}
-			if sizeChosen && !slices.Contains(sandboxWorkspaceSizesGB, workspaceSize) {
-				return fmt.Errorf("--workspace-size must be %s (GB)", workspaceSizeChoices(""))
 			}
 			scope, client, err := newScope(commandStreams(cmd))
 			if err != nil {
@@ -240,7 +237,7 @@ with those, storage keys are created on first open and kept only on that machine
 					body["network_policy"] = sandboxNetworkPolicy(selected.ID)
 					fmt.Fprintf(cmd.ErrOrStderr(), "Perimeter: %s (%s). Service access requires it to be running and unlocked.\n", selected.Name, statusLabel(selected.Status))
 				}
-				variables["SANDBOX_INSTANCE_ID"] = uuid.NewString()
+				variables[sandboxInstanceEnv] = uuid.NewString()
 				if workspace != "" {
 					volume, err := lookupSandboxWorkspace(client, workspace)
 					if err != nil {
@@ -254,6 +251,18 @@ with those, storage keys are created on first open and kept only on that machine
 				if sizeChosen {
 					body["workspace_size_gb"] = workspaceSize
 				}
+				if host != "" {
+					body["host_name"] = host
+				}
+				if cmd.Flags().Changed("cpus") {
+					body["cpus"] = cpus
+				}
+				if cmd.Flags().Changed("memory") {
+					body["memory_mb"] = memoryGB * mbPerGB
+				}
+				if cmd.Flags().Changed("gpus") {
+					body["gpus"] = gpus
+				}
 			} else {
 				body["object_storage"] = map[string]any{}
 			}
@@ -261,7 +270,8 @@ with those, storage keys are created on first open and kept only on that machine
 			if err != nil {
 				return err
 			}
-			body["owner_key_mode"], body["owner_public_key"] = mode, owner
+			body["owner_key_mode"] = mode
+			variables[map[string]string{"perimeter": monitorOwnerEnv, "bunker": sandboxOwnerEnv}[kind]] = owner
 			fmt.Fprintln(cmd.ErrOrStderr(), "Creating and publishing configuration. Storage remains billable until deleted.")
 			var created containerView
 			if _, err := client.do("POST", "/api/containers", nil, body, &created); err != nil {
@@ -273,14 +283,18 @@ with those, storage keys are created on first open and kept only on that machine
 		},
 	}
 	cmd.Flags().StringVar(&tag, "tag", "", "Published release tag [required]")
-	cmd.Flags().StringVar(&publicKey, "owner-public-key", "", "Use your own Ed25519 public key file instead of synced keys")
+	cmd.Flags().StringVar(&publicKey, "owner-public-key", "", "Use your own SSH public key file instead of synced keys")
 	cmd.Flags().BoolVar(&waitOpts.noWait, "no-wait", false, "Return after creation without following boot progress")
 	if kind == "bunker" {
 		cmd.Flags().StringVar(&monitor, "perimeter", "", "Perimeter name or ID (required when more than one exists)")
 		cmd.Flags().BoolVar(&noPerimeter, "no-perimeter", false, "Create without a Perimeter; its traffic is not tunneled and Perimeter services are unavailable")
 		cmd.MarkFlagsMutuallyExclusive("perimeter", "no-perimeter")
 		cmd.Flags().StringVar(&workspace, "workspace", "", "Reuse an unattached workspace volume by name or ID")
-		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB: %s (default %d)", workspaceSizeChoices(""), defaultWorkspaceSizeGB))
+		cmd.Flags().StringVar(&host, "host", "", "Run on this host, such as the one holding a volume to attach later")
+		cmd.Flags().IntVar(&workspaceSize, "workspace-size", 0, fmt.Sprintf("New workspace volume size in GB (default %d)", defaultWorkspaceSizeGB))
+		cmd.Flags().IntVar(&cpus, "cpus", 0, "vCPUs, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&memoryGB, "memory", 0, "Memory in GB, from the sizes Tinfoil allows your organization (default: the release's)")
+		cmd.Flags().IntVar(&gpus, "gpus", 0, "GPUs, from the counts Tinfoil allows your organization (default: the release's)")
 	}
 	return cmd
 }
@@ -319,7 +333,7 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 	if !userKeys {
 		service, err := ownerService(streams, identityOpts, client)
 		if err != nil {
-			return "", "", fmt.Errorf("%w, or create it with your own key using --owner-public-key FILE", err)
+			return "", "", fmt.Errorf("%w, or create it with your own key using `tinfoil %s create --owner-public-key FILE`", err, kind)
 		}
 		public, err := service.PrepareResourceKeys(ctx, client.transport(), owner.Scope(scope), map[string]string{"perimeter": "monitor", "bunker": "sandbox"}[kind])
 		if err != nil {
@@ -327,38 +341,60 @@ func prepareResourceKeys(streams commandIO, identityOpts *identityOptions, ctx c
 		}
 		return "tmk", public, nil
 	}
-	owner, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
+	key, err := creationOwnerKey(publicKey, identityOpts.attestSSHIdentity)
 	if err != nil {
 		return "", "", err
 	}
-	return "umk", owner, nil
+	fmt.Fprintf(streams.err, "Owner key: %s %s\n", key.Type(), ssh.FingerprintSHA256(key))
+	return "umk", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }
 
-func creationOwnerKey(publicFile, identity string) (string, error) {
+func creationOwnerKey(publicFile, identity string) (ssh.PublicKey, error) {
+	if publicFile == "" && identity != "" {
+		publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
+	}
 	if publicFile == "" {
-		publicFile = "~/.ssh/id_ed25519.pub"
-		if identity != "" {
-			publicFile = strings.TrimSuffix(identity, ".pub") + ".pub"
-		}
+		return defaultOwnerKey()
 	}
 	if strings.HasPrefix(publicFile, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		publicFile = filepath.Join(home, publicFile[2:])
 	}
 	raw, err := os.ReadFile(publicFile)
 	if err != nil {
-		return "", fmt.Errorf("read owner public key: %w; select an Ed25519 public key with --owner-public-key FILE", err)
+		return nil, fmt.Errorf("read owner public key: %w; select a public key with --owner-public-key FILE", err)
 	}
 
 	key, _, options, rest, err := ssh.ParseAuthorizedKey(raw)
-	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 || key.Type() != ssh.KeyAlgoED25519 {
-		return "", errors.New("owner must be one Ed25519 SSH public key without authorized_keys options")
+	if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+		return nil, errors.New("owner must be one SSH public key without authorized_keys options")
 	}
-	public := key.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey)
-	return "ed25519:" + base64.StdEncoding.EncodeToString(public), nil
+	return key, nil
+}
+
+// defaultOwnerKey is the first key OpenSSH would offer: its agent's, then its key files'.
+func defaultOwnerKey() (ssh.PublicKey, error) {
+	agentSocket, keyFiles := sshIdentities()
+	if conn, err := net.Dial("unix", agentSocket); err == nil {
+		keys, _ := agent.NewClient(conn).List()
+		conn.Close()
+		for _, key := range keys {
+			if public, err := ssh.ParsePublicKey(key.Blob); err == nil {
+				if _, certificate := public.(*ssh.Certificate); !certificate {
+					return public, nil
+				}
+			}
+		}
+	}
+	for _, file := range keyFiles {
+		if key, err := creationOwnerKey(file+".pub", ""); err == nil {
+			return key, nil
+		}
+	}
+	return nil, errors.New("found no SSH public key; select one with --owner-public-key FILE")
 }
 
 func managedRepo(kind string) string {

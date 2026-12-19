@@ -16,6 +16,7 @@ type Service struct {
 	ConfigPath   string
 	Home         func() (string, error)
 	IdentityFile string
+	KeyFiles     []string
 	AgentSocket  string
 	BundleKey    func(userID string) (keybundle.Context, []byte, error)
 	ActiveGrant  func(func() error) error
@@ -95,6 +96,8 @@ func requireRunningConnection(kind string, row controlplane.Container) error {
 
 type Verifier interface {
 	MonitorHost(domain string, pin verify.Pin) (ssh.PublicKey, error)
+	// MonitorSession is the Perimeter's attested key for owner sessions over its WebSocket.
+	MonitorSession(domain string, pin verify.Pin) ([]byte, error)
 	RelayEvidence(pin verify.Pin, document, nonce []byte) (connection.Evidence, error)
 }
 

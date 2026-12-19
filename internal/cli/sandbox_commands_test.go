@@ -86,7 +86,8 @@ func TestSandboxRequiresRestrictedAliasBeforeStoppingOrDeploying(t *testing.T) {
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: "other", Port: 22, Alias: peer.Alias}}},
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: monitorID, Port: 22, Alias: &containerAlias{IP: "100.127.255.253", Port: 22}}}},
 		{EgressMode: "restricted", Egress: []containerPeer{{ContainerID: monitorID, Port: 22, Alias: &containerAlias{IP: "10.254.0.1", Port: 23}}}},
-		{EgressMode: "restricted", Egress: []containerPeer{peer, peer}}} {
+		{EgressMode: "restricted", Egress: []containerPeer{peer, peer}},
+		{EgressMode: "restricted", Egress: []containerPeer{peer}, Destinations: []containerDestination{{CIDR: "8.8.8.0/24", Protocol: "tcp", Port: 443}}}} {
 		row.NetworkPolicy = policy
 		for _, state := range []string{statusRunning, statusStopped} {
 			row.Status = state
@@ -102,7 +103,7 @@ func TestSandboxDeleteKeepsCredentialsAndRemovesOwnedProfile(t *testing.T) {
 	commandState := newCommandFixture()
 	owner := ed25519PublicKeyString(testSeed(t))
 	const workspaceID = "22222222-2222-4222-8222-222222222222"
-	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", Repo: defaultSandboxRepo, Status: statusRunning, OwnerKeyMode: "umk", OwnerPublicKey: owner, Volumes: map[string]string{sandboxWorkspaceSlot: workspaceID}}
+	row := containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "work", Repo: defaultSandboxRepo, Status: statusRunning, OwnerKeyMode: "umk", Volumes: map[string]string{sandboxWorkspaceSlot: workspaceID}}
 	deleted := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -154,6 +155,20 @@ func TestSandboxDeleteKeepsCredentialsAndRemovesOwnedProfile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after, "deletion must preserve encryption and owner signing keys")
 	require.NoFileExists(t, profile)
+}
+
+func TestSandboxDeleteKeepsFilesOutsideTheProfileDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh", "tinfoil"), 0o700))
+	outside := filepath.Join(home, ".ssh", "outside.known_hosts")
+	require.NoError(t, os.WriteFile(outside, []byte("pins"), 0o600))
+	scope := func(commandIO) (accountScope, *cpClient, error) {
+		return accountScope{ControlplaneURL: "https://cp.example", UserID: "owner"}, nil, nil
+	}
+	require.NoError(t, forgetSandbox(testStreams(), scope, "../outside", "11111111-1111-4111-8111-111111111111"))
+	require.FileExists(t, outside)
 }
 
 func TestContainedProfileJumpsThroughMonitorAndKeepsItsAlias(t *testing.T) {

@@ -150,7 +150,15 @@ func (s *Service) clerkRequest(req *http.Request) ([]byte, error) {
 			Error string `json:"error"`
 		}
 		json.Unmarshal(reply, &oauth)
-		return nil, fmt.Errorf("Clerk %s: %d %s", req.URL.Path, resp.StatusCode, oauth.Error)
+		return nil, &clerkError{path: req.URL.Path, status: resp.StatusCode, code: oauth.Error}
 	}
 	return reply, nil
 }
+
+type clerkError struct {
+	path   string
+	status int
+	code   string
+}
+
+func (e *clerkError) Error() string { return fmt.Sprintf("Clerk %s: %d %s", e.path, e.status, e.code) }

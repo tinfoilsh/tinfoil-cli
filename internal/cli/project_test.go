@@ -197,6 +197,7 @@ func TestProjectUpdateMarkLatestReleaseRequestBodies(t *testing.T) {
 			defer server.Close()
 
 			configureProjectCommandTest(commandState, t, server.URL)
+			commandState.projectUpdateOpts.projectUpdateYes = true
 			commandState.projectUpdateOpts.projectUpdateTag = "v1.2.3"
 			commandState.projectUpdateOpts.projectUpdateHold = "true"
 			commandState.projectUpdateOpts.projectUpdateMarkLatestRelease = tt.markLatestRelease

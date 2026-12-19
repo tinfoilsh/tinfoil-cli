@@ -579,7 +579,7 @@ func TestUpdateRecheckIgnoresUnreviewedMetadata(t *testing.T) {
 		io.WriteString(w, `{"id":"`+testContainerID+`","status":"running"}`)
 	}))
 	defer server.Close()
-	out, err := consentCLIProcess(t, server.URL, "container", "update", testContainerID, "--tag", "v2", "--no-wait").CombinedOutput()
+	out, err := consentCLIProcess(t, server.URL, "container", "update", testContainerID, "--tag", "v2", "--no-wait", "--yes").CombinedOutput()
 	mu.Lock()
 	defer mu.Unlock()
 	if err != nil || plans != 2 || updates != 1 || strings.Contains(string(out), "fresh confirmation") {
@@ -675,23 +675,29 @@ func TestDowntimeRefusalReplansBeforeRenewedConsent(t *testing.T) {
 				out, prompts, err := runConsentTTY(t, cmd, func(prompt int) string {
 					mu.Lock()
 					defer mu.Unlock()
+					if prompt == 1 {
+						if posts != 0 {
+							t.Error("mutation before the initial consent")
+						}
+						return "yes\n"
+					}
 					if posts != 1 {
 						t.Error("mutation retried while awaiting consent")
 					}
 					changedDuringPrompt = true
-					if prompt > 1 && variant == "decline" {
+					if prompt > 2 && variant == "decline" {
 						return "no\n"
 					}
 					return "yes\n"
 				})
 				mu.Lock()
 				defer mu.Unlock()
-				wantPosts, wantPlans, wantPrompts, wantMessage := 1, 3, 0, ""
+				wantPosts, wantPlans, wantPrompts, wantMessage := 1, 3, 1, ""
 				switch variant {
 				case "approve":
-					wantPosts, wantPlans, wantPrompts, wantMessage = 2, 5, 2, "Changed settings: custom_domain"
+					wantPosts, wantPlans, wantPrompts, wantMessage = 2, 5, 3, "Changed settings: custom_domain"
 				case "decline":
-					wantPlans, wantPrompts, wantMessage = 4, 2, "aborted"
+					wantPlans, wantPrompts, wantMessage = 4, 3, "aborted"
 				case "plan failure":
 					wantMessage = "planning denied"
 				case "inconsistent strategy":
@@ -702,7 +708,7 @@ func TestDowntimeRefusalReplansBeforeRenewedConsent(t *testing.T) {
 				if posts != wantPosts || plans != wantPlans || prompts != wantPrompts || !strings.Contains(out, wantMessage) {
 					t.Fatalf("unsafe fallback: plans=%d posts=%d prompts=%d err=%v\n%s", plans, posts, prompts, err, out)
 				}
-				if wantPrompts > 0 && (!strings.Contains(out, "CPU: 2 -> 8") || !strings.Contains(out, "CPU: 2 -> 16")) {
+				if wantPrompts > 1 && (!strings.Contains(out, "CPU: 2 -> 8") || !strings.Contains(out, "CPU: 2 -> 16")) {
 					t.Fatalf("changed retry target was not presented: %s", out)
 				}
 			})

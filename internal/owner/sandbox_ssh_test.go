@@ -3,6 +3,7 @@ package owner
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ type ownerCall struct {
 }
 
 type fakeSandboxOwner struct {
-	owner     ed25519.PublicKey
+	owner     crypto.PublicKey
 	reply     func(ownerCall) any
 	session   *sandboxSession
 	loseReply bool
@@ -50,9 +51,9 @@ func (f *fakeSandboxOwner) reset() {
 func (f *fakeSandboxOwner) call(command string, body []byte) ([]byte, error) {
 	call := ownerCall{Body: body}
 	switch command {
-	case sandboxStatusCommand:
+	case sandboxOwnerRequest + sandboxStatusPath:
 		call.Method, call.Path = http.MethodGet, "/status"
-	case sandboxEnrollCommand:
+	case sandboxOwnerRequest + sandboxEnrollPath + " --data-binary @-":
 		call.Method, call.Path = http.MethodPost, "/enroll"
 	default:
 		return nil, errors.New("unexpected owner command")
@@ -182,7 +183,7 @@ func TestSandboxOwnerSSH(t *testing.T) {
 				endpoint.loseReply = true
 			}
 			var result string
-			err := owner.call(ctx, sandboxEnrollCommand, map[string]string{"disk_key": "secret"}, &result)
+			err := owner.call(ctx, sandboxEnrollPath, map[string]string{"disk_key": "secret"}, &result)
 			if mode == "valid" {
 				require.NoError(t, err)
 				require.Equal(t, "unlocked", result)

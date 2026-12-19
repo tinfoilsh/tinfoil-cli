@@ -24,6 +24,13 @@ type attestationVerifyOptions struct {
 	jsonOutput bool
 }
 
+type releasePublishOptions struct {
+	publishNoAutoRenew bool
+	publishProject     string
+	publishPublic      bool
+	publishVersion     string
+}
+
 type containerCancelOptions struct {
 	cancelRollbackLatest bool
 }
@@ -52,6 +59,13 @@ type containerCreateOptions struct {
 	createVariables         []string
 	createVolumes           []string
 	createYes               bool
+	createNetwork           networkPolicyOptions
+}
+
+type networkPolicyOptions struct {
+	public, private                                  bool
+	egress                                           string
+	allow, allowContainers, remove, removeContainers []string
 }
 
 type containerDeleteOptions struct {
@@ -66,6 +80,7 @@ type containerDeployOptions struct {
 	deploySSHKeys           []string
 	deploySecrets           []string
 	deployTag               string
+	deployRelease           string
 	deployVariables         []string
 	deployVolumes           []string
 }
@@ -75,6 +90,7 @@ type containerMetricsOptions struct {
 }
 
 type containerUpdateOptions struct {
+	updateBlueGreen         bool
 	updateCustomDomain      string
 	updateDebug             string
 	updateDryRun            bool
@@ -84,6 +100,7 @@ type containerUpdateOptions struct {
 	updateSSHKeys           []string
 	updateSecrets           []string
 	updateTag               string
+	updateRelease           string
 	updateVariables         []string
 	updateYes               bool
 }
@@ -108,6 +125,8 @@ type httpPostOptions struct {
 
 type identityOptions struct {
 	attestSSHIdentity string
+	// bunkerOwner is the owner key a member was given for the bunker it logs in to.
+	bunkerOwner string
 }
 
 type modelListOptions struct {
@@ -148,6 +167,7 @@ type projectUpdateOptions struct {
 	projectUpdateInstanceIDs       []string
 	projectUpdateMarkLatestRelease string
 	projectUpdateTag               string
+	projectUpdateRelease           string
 	projectUpdateYes               bool
 }
 
@@ -205,7 +225,7 @@ type connectionDependencies struct {
 	proxyClient           func(context.Context, string, verify.Pin) (*http.Client, error)
 	serveProxy            func(string, http.Handler) error
 	verifySandboxEvidence sandboxEvidenceVerifier
-	verifyRelease         func(row containerView) error
+	verifyRelease         func(streams commandIO, row containerView, custom bool) error
 }
 
 type commandDependencies struct {

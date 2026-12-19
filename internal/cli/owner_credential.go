@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
@@ -19,7 +22,31 @@ func removeExportedKeys() error {
 	if err != nil {
 		return err
 	}
-	return owner.RemoveExportedKeys(path, os.Getenv("SSH_AUTH_SOCK"))
+	agentSocket, _ := sshIdentities()
+	return owner.RemoveExportedKeys(path, agentSocket)
+}
+
+// sshDefaultsHost matches only wildcard Host blocks, so ssh -G reports a user's general key settings.
+const sshDefaultsHost = "tinfoil.invalid"
+
+// sshIdentities is the agent socket and key files OpenSSH would use, as the user's ssh_config sets them.
+func sshIdentities() (agentSocket string, keyFiles []string) {
+	agentSocket = os.Getenv("SSH_AUTH_SOCK")
+	out, _ := exec.Command("ssh", "-G", sshDefaultsHost).Output()
+	for line := range strings.Lines(string(out)) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch {
+		case key == "identityfile":
+			keyFiles = append(keyFiles, value)
+		case key == "identityagent" && value == "none":
+			agentSocket = ""
+		case key == "identityagent" && (value == "SSH_AUTH_SOCK" || strings.HasPrefix(value, "$")):
+			agentSocket = os.Getenv(strings.TrimPrefix(value, "$"))
+		case key == "identityagent":
+			agentSocket = value
+		}
+	}
+	return agentSocket, keyFiles
 }
 
 func ownerService(streams commandIO, identityOpts *identityOptions, cp *cpClient) (*owner.Service, error) {
@@ -31,7 +58,8 @@ func ownerService(streams commandIO, identityOpts *identityOptions, cp *cpClient
 	if err != nil {
 		return nil, err
 	}
-	s := &owner.Service{ConfigPath: path, Home: os.UserHomeDir, IdentityFile: identityOpts.attestSSHIdentity, AgentSocket: os.Getenv("SSH_AUTH_SOCK")}
+	agentSocket, keyFiles := sshIdentities()
+	s := &owner.Service{ConfigPath: path, Home: os.UserHomeDir, IdentityFile: identityOpts.attestSSHIdentity, KeyFiles: keyFiles, AgentSocket: agentSocket}
 	s.ActiveGrant = func(write func() error) error { return credentials.WhileSignedIn(cp.login, write) }
 	s.BundleKey = func(user string) (keybundle.Context, []byte, error) {
 		dek, err := credentials.SyncedKey(cp.login, user)
@@ -108,26 +136,34 @@ func ownerWorkload(target *workloadTarget) *owner.Workload {
 type ownerVerifier struct {
 	streams  commandIO
 	rootOpts *rootOptions
+	// config pins a bunker deployed from a config file instead of its pin.
+	config *connection.Config
 }
 
 func (v ownerVerifier) MonitorHost(domain string, pin verify.Pin) (ssh.PublicKey, error) {
 	return attestedHostKey(v.streams, v.rootOpts, domain, pin, "")
 }
-func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connection.Evidence, error) {
-	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
-		return verifyEvidence(doc, nonce, pin)
-	}
+func (v ownerVerifier) MonitorSession(domain string, pin verify.Pin) ([]byte, error) {
 	input, err := verificationInput(v.rootOpts, pin, "")
 	if err != nil {
 		return nil, err
 	}
-	verifier, err := input.Verifier()
+	return connection.AttestedSessionKey(context.Background(), domain, input)
+}
+func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connection.Evidence, error) {
+	if verifyEvidence := v.rootOpts.connections.verifySandboxEvidence; verifyEvidence != nil {
+		return verifyEvidence(doc, nonce, pin)
+	}
+	verification := connection.Verification{Config: v.config, PublicRegistry: v.rootOpts.publicRegistry}
+	if v.config == nil {
+		var err error
+		if verification, err = verificationInput(v.rootOpts, pin, ""); err != nil {
+			return nil, err
+		}
+	}
+	options, err := verification.Options()
 	if err != nil {
 		return nil, err
 	}
-	report, err := verifier.VerifyV3(doc, nonce, pin)
-	if err != nil {
-		return nil, err
-	}
-	return report.VerifiedFacts, nil
+	return options.Verifier.VerifyV3(doc, nonce, pin)
 }

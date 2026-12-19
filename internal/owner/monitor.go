@@ -18,6 +18,7 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/statefile"
+	"github.com/tinfoilsh/tinfoil-go/verify"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -41,15 +42,20 @@ type Monitor struct {
 	hostKey ssh.PublicKey
 	view    monitorView
 	keys    *resourceKeys
+	// owner is the Perimeter's measured owner key, which signs the bunkers it endorses to members.
+	owner string
+	pin   verify.Pin
 }
 
 type monitorView struct {
 	Generation uint64 `json:"generation"`
+	Revision   uint64 `json:"revision"`
 	HostKey    string `json:"host_key"`
 	Config     struct {
 		Identities map[string]struct {
 			Key string `json:"key"`
 		} `json:"identities"`
+		Data map[string]json.RawMessage `json:"data"`
 	} `json:"config"`
 }
 
@@ -61,21 +67,31 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 		return nil, errors.New("Perimeter has no published SSH port")
 	}
 	s.notify(MonitorRunning, row.Name)
-	if row.Environment[MonitorOwnerEnv] != row.OwnerPublicKey {
-		return nil, errors.New("Perimeter's measured owner is not its owner key")
-	}
 	dir, err := s.monitorRecord(scope, row)
 	if err != nil {
 		return nil, err
 	}
-	m := &Monitor{service: s, dir: dir, domain: row.Domain, address: net.JoinHostPort(row.Domain, strconv.Itoa(row.SSHPort))}
+	m := &Monitor{service: s, dir: dir, domain: row.Domain, address: net.JoinHostPort(row.Domain, strconv.Itoa(row.SSHPort)), owner: row.Environment[MonitorOwnerEnv], pin: row.Pin}
 	defer func() {
 		if err != nil {
 			m.close()
 		}
 	}()
 	binding := mkBinding{Account: scope.Account(), ContainerID: row.ID}
-	if m.keys, err = s.resolveResourceKeys(ctx, cp, scope, row.Container, "monitor", binding, dir, true); err != nil {
+	ownerKeys := func() (*resourceKeys, error) {
+		return s.resolveResourceKeys(ctx, cp, scope, row.Container, row.Environment[MonitorOwnerEnv], "monitor", binding, dir, true)
+	}
+	// A UMK Perimeter's owner holds its key here and never needs the synced bundle, which holds a key only for whoever joined it.
+	if row.OwnerKeyMode == "umk" {
+		if m.keys, err = ownerKeys(); errors.As(err, new(NoLocalKeys)) {
+			if keys, memberErr := s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); !errors.As(memberErr, new(NoLocalKeys)) {
+				m.keys, err = keys, memberErr
+			}
+		}
+	} else if m.keys, err = s.memberKeys(ctx, cp, scope, row.ID, row.Environment[MonitorOwnerEnv], dir); errors.As(err, new(NoLocalKeys)) {
+		m.keys, err = ownerKeys()
+	}
+	if err != nil {
 		return nil, err
 	}
 	if _, err := UpdateProfile(dir, func(p *Profile) error {
@@ -114,7 +130,7 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 	m.request = func(method, path string, input, out any) error {
 		return monitorOwnerRequest(m.client, m.dir, method, path, input, out)
 	}
-	if err := m.open(ctx, row.Name, row.OwnerPublicKey, binding, restoreDevice); err != nil {
+	if err := m.open(ctx, row.Name, row.Environment[MonitorOwnerEnv], binding, restoreDevice); err != nil {
 		return nil, err
 	}
 	s.notify(MonitorUnlocked, row.Name)
@@ -122,6 +138,11 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 }
 
 func (m *Monitor) open(ctx context.Context, name, owner string, binding mkBinding, restoreDevice bool) error {
+	// Only the owner learns whether the Perimeter has saved state, and a member's unlock key is already in its bundle.
+	if m.keys.member {
+		m.service.notify(MonitorUnlocking, name)
+		return m.unlock(false)
+	}
 	var health struct {
 		State string `json:"state"`
 	}
@@ -185,20 +206,34 @@ func (m *Monitor) unlock(restoreDevice bool) error {
 	return nil
 }
 
-func (m *Monitor) authorizes(agent string) bool {
-	want, _, _, _, err := ssh.ParseAuthorizedKey([]byte(agent))
-	for _, identity := range m.view.Config.Identities {
-		key, _, _, _, keyErr := ssh.ParseAuthorizedKey([]byte(identity.Key))
-		if err == nil && keyErr == nil && bytes.Equal(key.Marshal(), want.Marshal()) {
-			return true
+func (m *Monitor) authorizes(agent string) bool { return m.identityOf(agent) != "" }
+
+// identityOf names the identity that holds key, or nothing when none does.
+func (m *Monitor) identityOf(key string) string {
+	want, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
+	for name, identity := range m.view.Config.Identities {
+		held, _, _, _, heldErr := ssh.ParseAuthorizedKey([]byte(identity.Key))
+		if err == nil && heldErr == nil && bytes.Equal(held.Marshal(), want.Marshal()) {
+			return name
 		}
 	}
-	return false
+	return ""
 }
 
 func (m *Monitor) enrollAgent(ctx context.Context, name, agent string) error {
 	var view monitorView
 	if err := m.request(http.MethodPost, "/enroll", map[string]any{name: map[string]any{"key": agent}}, &view); err != nil {
+		return err
+	}
+	m.view = view
+	m.checkpoint(ctx)
+	return nil
+}
+
+// edit changes the Perimeter's policy, unless it changed since this view of it was read.
+func (m *Monitor) edit(ctx context.Context, changes ...map[string]any) error {
+	var view monitorView
+	if err := m.request(http.MethodPost, "/policy/edits", map[string]any{"changes": changes, "revision": m.view.Revision}, &view); err != nil {
 		return err
 	}
 	m.view = view
@@ -311,9 +346,9 @@ func (m *Monitor) Close() { m.close() }
 // Address is the Perimeter's SSH endpoint.
 func (m *Monitor) Address() string { return m.address }
 
-func (m *Monitor) ValidateSandboxCustody(row controlplane.Container) error {
-	if m.keys.mode == "umk" && row.OwnerKeyMode == "tmk" {
-		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", row.Name)
+func (m *Monitor) ValidateSandboxCustody(name, mode string) error {
+	if m.keys.mode == "umk" && mode == "tmk" {
+		return fmt.Errorf("a UMK Perimeter cannot serve the synced bunker %s", name)
 	}
 	return nil
 }

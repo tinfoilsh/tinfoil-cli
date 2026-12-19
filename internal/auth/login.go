@@ -33,6 +33,7 @@ const (
 
 type LoginProgress struct {
 	Authorize func(string)
+	Verify    func(link, code string)
 	SignedIn  func(name, account string)
 	SyncCode  func(string)
 }
@@ -321,6 +322,10 @@ func (c *loginCeremony) redeem(code string) (*Grant, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.signIn(tokens)
+}
+
+func (c *loginCeremony) signIn(tokens *clerkTokens) (*Grant, error) {
 	if tokens.RefreshToken == "" {
 		return nil, errors.New("Clerk granted no refresh token")
 	}

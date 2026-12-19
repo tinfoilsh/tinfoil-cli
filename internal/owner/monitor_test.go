@@ -3,7 +3,6 @@ package owner
 import (
 	"bytes"
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -83,7 +83,9 @@ func TestMonitorSessionAgainstRealMonitor(t *testing.T) {
 	connect := func(seed, storage []byte, dir string) (*Monitor, error) {
 		conn, err := net.Dial("tcp", sshAddress)
 		require.NoError(t, err)
-		signer, err := ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(seed))
+		private, err := keybundle.OwnerKey(seed)
+		require.NoError(t, err)
+		signer, err := ssh.NewSignerFromKey(private)
 		require.NoError(t, err)
 		client, err := Connect(conn, "localhost", hostKey, signer, "owner")
 		if err != nil {

@@ -96,7 +96,7 @@ func (c contractKeySyncTargets) targets() SyncTargets {
 }
 
 func (c contractKeySyncRequest) request(t *testing.T) SyncRequest {
-	return SyncRequest{fixtureBytes(t, c.HPKEPublicKey), c.Request, c.UserID, c.Account, c.Expires}
+	return SyncRequest{HPKEPublicKey: fixtureBytes(t, c.HPKEPublicKey), Request: c.Request, UserID: c.UserID, Account: c.Account, Expires: c.Expires}
 }
 
 func TestOwnerContractMKOpensBothSealersAndRejectsChangedContext(t *testing.T) {

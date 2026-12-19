@@ -177,6 +177,7 @@ func TestContainerCommandsMarkLatestReleaseRequestBodies(t *testing.T) {
 				defer server.Close()
 
 				configureContainerPromotionTest(commandState, t, server.URL)
+				commandState.containerUpdateOpts.updateYes = true
 				command.setValue(value.value)
 				command.command.Flags().Lookup("mark-latest").Changed = value.changed
 

@@ -38,10 +38,19 @@ type BuildSettings struct {
 	Targets, ClientID, APIScope, Issuer, APIOrigin string
 }
 
-func (b BuildSettings) syncTargets() (keybundle.SyncTargets, error) {
+// TerminalURL is the origin of the web terminal this build's keys sync with.
+func (b BuildSettings) TerminalURL() (string, error) {
 	terminal, ok := map[string]string{"production": "https://terminal.tinfoil.sh", "development": "https://local.tinfoil.sh"}[b.Targets]
 	if !ok {
-		return keybundle.SyncTargets{}, fmt.Errorf("this build has an unknown target profile %q", b.Targets)
+		return "", fmt.Errorf("this build has an unknown target profile %q", b.Targets)
+	}
+	return terminal, nil
+}
+
+func (b BuildSettings) syncTargets() (keybundle.SyncTargets, error) {
+	terminal, err := b.TerminalURL()
+	if err != nil {
+		return keybundle.SyncTargets{}, err
 	}
 	return keybundle.SyncTargets{Terminal: terminal, APIOrigin: b.APIOrigin,
 		Callback: keySyncCallback, Completion: terminal + "/cli/complete"}, nil

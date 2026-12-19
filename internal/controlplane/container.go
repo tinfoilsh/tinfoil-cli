@@ -10,6 +10,15 @@ type NetworkPolicy struct {
 	Public     bool   `json:"public"`
 	EgressMode string `json:"egress_mode"`
 	Egress     []Peer `json:"egress"`
+
+	Destinations []Destination `json:"destinations,omitempty"`
+}
+
+type Destination struct {
+	Name     string `json:"name,omitempty"`
+	CIDR     string `json:"cidr"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
 }
 
 type Peer struct {
@@ -73,6 +82,7 @@ type Container struct {
 	HostID               string           `json:"host_id,omitempty"`
 
 	LastDeployAttemptError string `json:"last_deploy_attempt_error,omitempty"`
+	SupportsVersionChange  bool   `json:"supports_version_change,omitempty"`
 
 	Connections *Connections `json:"connections,omitempty"`
 	// VolumeSlots are the volumes tinfoil-config.yml declares; Volumes maps a
@@ -80,8 +90,7 @@ type Container struct {
 	VolumeSlots []VolumeSlot      `json:"volume_slots,omitempty"`
 	Volumes     map[string]string `json:"volumes,omitempty"`
 
-	OwnerKeyMode   string `json:"owner_key_mode,omitempty"`
-	OwnerPublicKey string `json:"owner_public_key,omitempty"`
+	OwnerKeyMode string `json:"owner_key_mode,omitempty"`
 }
 
 type CandidateConfig struct {
