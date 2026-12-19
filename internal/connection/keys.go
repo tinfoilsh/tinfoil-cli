@@ -46,7 +46,7 @@ func attest(ctx context.Context, host string, verification Verification) (Eviden
 	if err != nil {
 		return nil, fmt.Errorf("verifying %s: %w", host, err)
 	}
-	return verified, nil
+	return verified.VerifiedFacts, nil
 }
 
 type Evidence interface {
