@@ -139,6 +139,7 @@ func newRootCommandWithDependencies(dependencies commandDependencies) *cobra.Com
 	monitorOutput, sandboxOutput := &outputOptions{}, &outputOptions{}
 	monitor, sandbox := newMonitorCommand(), newSandboxCommand(pollingOpts, accounts.authedClient, accounts.currentScope, sandboxIdentity, sandboxOutput, rootOpts)
 	monitor.AddCommand(newMonitorOpenCommand(accounts.currentScope, monitorIdentity, rootOpts, &trustOptions{}, dependencies.browser()))
+	monitor.AddCommand(newMonitorActivityCommand(accounts.currentScope, connectMonitorOwner, monitorIdentity, rootOpts, &trustOptions{}))
 	monitor.AddCommand(newManagedStatusCmd(pollingOpts, accounts.authedClient, monitorOutput, "perimeter"))
 	addManagedCommands(pollingOpts, accounts.authedClient, accounts.currentScope, monitorIdentity, monitorOutput, rootOpts, monitor)
 	addManagedCommands(pollingOpts, accounts.authedClient, accounts.currentScope, sandboxIdentity, sandboxOutput, rootOpts, sandbox)

@@ -6,71 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/tinfoilsh/tinfoil-cli/internal/statefile"
+	perimeter "github.com/tinfoilsh/confidential-agent-monitor/client/owner"
 	"golang.org/x/crypto/ssh"
 )
 
 const (
-	ownerSSHChannel        = "tinfoil-owner-http-v1"
-	ownerGenerationRequest = "tinfoil-owner-generation-v1"
-	ConnectTimeout         = 30 * time.Second
-	commandTimeout         = 10 * time.Minute
-	maxCommandOutputBytes  = 1 << 12
+	ConnectTimeout        = 30 * time.Second
+	commandTimeout        = 10 * time.Minute
+	maxCommandOutputBytes = 1 << 12
 )
-
-type ownerChannelOptions struct {
-	Host       string
-	Token      string
-	Generation uint64
-}
 
 // Authenticate only against the SSH host key endorsed by attestation.
 func Connect(conn net.Conn, host string, hostKey ssh.PublicKey, signer ssh.Signer, user string) (*ssh.Client, error) {
-	// SSH-forwarded connections do not implement SetDeadline.
-	timer := time.AfterFunc(ConnectTimeout, func() { conn.Close() })
-	defer timer.Stop()
-	c, channels, requests, err := ssh.NewClientConn(conn, host, &ssh.ClientConfig{
-		User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(hostKey),
-	})
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("owner SSH: %w", err)
-	}
-	return ssh.NewClient(c, channels, requests), nil
+	return perimeter.Connect(conn, host, hostKey, signer, user)
 }
 
 func OpenChannel(client *ssh.Client, dir, host, token string) (ssh.Channel, error) {
-	var profile Profile
-	if err := statefile.ReadJSON(filepath.Join(dir, ProfileFile), &profile); err != nil {
-		return nil, err
-	}
-	ch, requests, err := client.OpenChannel(ownerSSHChannel, ssh.Marshal(ownerChannelOptions{host, token, profile.Generation}))
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		for request := range requests {
-			var message struct{ Generation uint64 }
-			ok := request.Type == ownerGenerationRequest && request.WantReply && ssh.Unmarshal(request.Payload, &message) == nil && message.Generation >= profile.Generation
-			if ok {
-				_, err := UpdateProfile(dir, func(p *Profile) error {
-					p.Generation = max(p.Generation, message.Generation)
-					return nil
-				})
-				ok = err == nil
-			}
-			request.Reply(ok, nil)
-			if !ok {
-				ch.Close()
-				return
-			}
-		}
-	}()
-	return ch, nil
+	return perimeter.OpenChannel(client, profileGenerations(dir), host, token)
 }
 
 func SendCommand(ctx context.Context, dial func(context.Context) (*ssh.Client, error), command string, body []byte) (string, error) {

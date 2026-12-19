@@ -48,3 +48,20 @@ func UpdateProfile(dir string, update func(*Profile) error) (Profile, error) {
 	}
 	return profile, statefile.WriteJSON(path, profile, false)
 }
+
+// profileGenerations keeps the newest generation a Perimeter has shown this device in the profile of its resource directory.
+type profileGenerations string
+
+func (dir profileGenerations) Generation() (uint64, error) {
+	var profile Profile
+	err := statefile.ReadJSON(filepath.Join(string(dir), ProfileFile), &profile)
+	return profile.Generation, err
+}
+
+func (dir profileGenerations) Advance(generation uint64) error {
+	_, err := UpdateProfile(string(dir), func(p *Profile) error {
+		p.Generation = max(p.Generation, generation)
+		return nil
+	})
+	return err
+}

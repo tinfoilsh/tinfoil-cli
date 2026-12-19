@@ -8,13 +8,17 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -22,12 +26,15 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	perimeter "github.com/tinfoilsh/confidential-agent-monitor/client/owner"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"github.com/tinfoilsh/tinfoil-go/verify"
@@ -366,6 +373,493 @@ func TestOpenMonitorBrowserOnEnter(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, opener), []byte("#!/bin/sh\nexit 7\n"), 0700))
 		require.ErrorContains(t, openMonitorBrowserOnEnter(t.Context(), strings.NewReader("\n"), panelURL, openBrowser), "exit status 7")
 	})
+}
+
+// The names of the owner channel, as a Perimeter's server has them.
+const (
+	perimeterChannelType       = "tinfoil-owner-http-v1"
+	perimeterGenerationRequest = "tinfoil-owner-generation-v1"
+	perimeterSessionHeader     = "X-Tinfoil-Session"
+)
+
+const (
+	fakePerimeterGeneration = 7
+	fakePerimeterRevision   = 3
+	fakePerimeterConsole    = "Perimeter console"
+	// A Perimeter lists its requests newest first.
+	fakePerimeterRequests = `[
+		{"id": "C", "state": "pending", "time": "2026-12-19T01:02:00Z", "facts": {"principal": {"name": "work"}, "connection": "github", "operation": null, "title": "Push to main"}},
+		{"id": "B", "state": "allowed", "time": "2026-12-19T01:01:00Z", "facts": {"principal": {"name": "work"}, "connection": "github", "operation": {"id": "repos.get"}, "title": ""}},
+		{"id": "A", "state": "denied", "time": "2026-12-19T01:00:00Z", "facts": {"principal": {"name": "laptop"}, "connection": "", "operation": null, "title": "Delete a repository"}}]`
+	fakePerimeterPending = `{"id": "C", "state": "pending", "time": "2026-12-19T01:02:00Z", "facts": {}, "decision": {"gaps": [{"id": "write", "message": "writes"}, {"id": "unknown", "message": "unlisted"}]}}`
+)
+
+// fakePerimeter serves the owner channel as a Perimeter does: it refuses a device that has seen a newer generation,
+// and has the device save its generation before it answers.
+type fakePerimeter struct {
+	host       ssh.Signer
+	address    string
+	generation atomic.Uint64
+	mu         sync.Mutex
+	answers    map[string]http.HandlerFunc
+	seen       perimeterCalls
+}
+
+type perimeterCalls struct {
+	connections int
+	// minimums are the generations that the channels were opened with.
+	minimums []uint64
+	api      []string
+	bodies   map[string]map[string]any
+}
+
+func newFakePerimeter(t *testing.T, ownerKey ssh.PublicKey) *fakePerimeter {
+	t.Helper()
+	p := &fakePerimeter{host: testSigner(t), answers: map[string]http.HandlerFunc{}}
+	p.generation.Store(fakePerimeterGeneration)
+	config := &ssh.ServerConfig{PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if conn.User() != "owner" || !bytes.Equal(key.Marshal(), ownerKey.Marshal()) {
+			return nil, errors.New("not the owner")
+		}
+		return nil, nil
+	}}
+	config.AddHostKey(p.host)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	p.address = listener.Addr().String()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			p.seen.connections++
+			p.mu.Unlock()
+			go p.serve(conn, config)
+		}
+	}()
+	return p
+}
+
+func (p *fakePerimeter) serve(conn net.Conn, config *ssh.ServerConfig) {
+	server, channels, requests, err := ssh.NewServerConn(conn, config)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	go ssh.DiscardRequests(requests)
+	for incoming := range channels {
+		var options struct {
+			Host, Token string
+			Generation  uint64
+		}
+		if incoming.ChannelType() != perimeterChannelType || ssh.Unmarshal(incoming.ExtraData(), &options) != nil {
+			incoming.Reject(ssh.Prohibited, "owner connections only serve the owner UI and API")
+			continue
+		}
+		if token, err := base64.RawURLEncoding.DecodeString(options.Token); err != nil || len(token) != 32 {
+			incoming.Reject(ssh.Prohibited, "invalid owner channel options")
+			continue
+		}
+		if p.generation.Load() < options.Generation {
+			incoming.Reject(ssh.Prohibited, "stale generation")
+			continue
+		}
+		channel, pending, err := incoming.Accept()
+		if err != nil {
+			return
+		}
+		p.mu.Lock()
+		p.seen.minimums = append(p.seen.minimums, options.Generation)
+		p.mu.Unlock()
+		go ssh.DiscardRequests(pending)
+		go func() {
+			defer channel.Close()
+			request, err := http.ReadRequest(bufio.NewReader(channel))
+			if err != nil {
+				return
+			}
+			reply := httptest.NewRecorder()
+			switch {
+			case request.Host != options.Host:
+				http.Error(reply, "foreign browser origin refused", http.StatusForbidden)
+			case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/app/"):
+				io.WriteString(reply, fakePerimeterConsole)
+			case !strings.HasPrefix(request.URL.Path, "/api/"):
+				http.NotFound(reply, request)
+			case request.Header.Get(perimeterSessionHeader) != options.Token:
+				http.Error(reply, "local panel session required", http.StatusUnauthorized)
+			default:
+				request.URL.Path = strings.TrimPrefix(request.URL.Path, "/api")
+				p.answer(reply, request)
+			}
+			saved, err := channel.SendRequest(perimeterGenerationRequest, true, ssh.Marshal(struct{ Generation uint64 }{p.generation.Load()}))
+			if err != nil || !saved {
+				reply = httptest.NewRecorder()
+				http.Error(reply, "owner CLI did not save the generation", http.StatusInternalServerError)
+			}
+			reply.Result().Write(channel)
+		}()
+	}
+}
+
+func (p *fakePerimeter) answer(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	json.NewDecoder(r.Body).Decode(&body)
+	call := r.Method + " " + r.URL.Path
+	p.mu.Lock()
+	if p.seen.bodies == nil {
+		p.seen.bodies = map[string]map[string]any{}
+	}
+	p.seen.api, p.seen.bodies[call] = append(p.seen.api, call), body
+	answer := p.answers[call]
+	p.mu.Unlock()
+	switch {
+	case answer != nil:
+		answer(w, r)
+	case call == "GET /healthz":
+		io.WriteString(w, `{"state": "absent"}`)
+	case call == "POST /unlock":
+		json.NewEncoder(w).Encode(map[string]any{"generation": p.generation.Load(), "revision": fakePerimeterRevision, "host_key": authorizedLine(p.host)})
+	case call == "GET /requests":
+		io.WriteString(w, fakePerimeterRequests)
+	case call == "GET /requests/C":
+		io.WriteString(w, fakePerimeterPending)
+	case call == "GET /policy":
+		fmt.Fprintf(w, `{"source": "", "revision": %d}`, fakePerimeterRevision)
+	case call == "POST /requests/C":
+		io.WriteString(w, "{}")
+	default:
+		http.Error(w, "no such request", http.StatusNotFound)
+	}
+}
+
+// answerWith replaces the Perimeter's answer to one API call.
+func (p *fakePerimeter) answerWith(call string, answer http.HandlerFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.answers[call] = answer
+}
+
+func (p *fakePerimeter) calls() perimeterCalls {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := p.seen
+	seen.bodies = maps.Clone(seen.bodies)
+	return seen
+}
+
+// perimeterFixture is an account whose controlplane lists one running Perimeter, which a fakePerimeter serves.
+type perimeterFixture struct {
+	perimeter *fakePerimeter
+	row       containerView
+	owner     string
+	identity  string
+	rootOpts  *rootOptions
+	// restores is what each connection that the command asked for said about restoring the device.
+	restores []bool
+}
+
+func newPerimeterFixture(t *testing.T) *perimeterFixture {
+	t.Helper()
+	home := t.TempDir()
+	seed := testSeed(t)
+	f := &perimeterFixture{owner: ed25519PublicKeyString(seed), identity: filepath.Join(home, "owner")}
+	signer, err := ensureSSHIdentity(f.identity, seed)
+	require.NoError(t, err)
+	f.perimeter = newFakePerimeter(t, signer.PublicKey())
+	host, port, err := net.SplitHostPort(f.perimeter.address)
+	require.NoError(t, err)
+	number, err := strconv.Atoi(port)
+	require.NoError(t, err)
+	config := fmt.Sprintf("containers: [{env: [{%s: %q}]}]", monitorOwnerEnv, f.owner)
+	f.row = containerView{ID: "11111111-1111-4111-8111-111111111111", Name: "personal", Repo: monitorRepo, CurrentTag: "v1", Domain: host, SSHPort: number, Status: statusRunning,
+		OwnerKeyMode: "umk", ClerkUserID: "user_owner", Config: config, ConfigName: "/tinfoil/containers/" + storageHash([]byte(config))}
+	// Re-linking bunkers would list the account's containers, which this controlplane refuses.
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/auth/context":
+			io.WriteString(w, `{"context_type":"personal","organization":null,"user_id":"user_owner"}`)
+		case "GET /api/containers/" + f.row.ID:
+			json.NewEncoder(w).Encode(f.row)
+		default:
+			t.Errorf("unexpected controlplane request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(api.Close)
+	t.Setenv(envCPURL, api.URL)
+	t.Setenv(envAdminKey, "admin_test")
+	t.Setenv(envConfigPath, filepath.Join(home, "config.json"))
+	t.Setenv(envKnownConfigs, filepath.Join(home, "known-configs.json"))
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	f.rootOpts = &rootOptions{project: "tinfoil/containers", connections: connectionDependencies{verifyRelease: func(commandIO, containerView, bool) error { return nil }}}
+	return f
+}
+
+// session opens the Perimeter's owner connection with the fixture's host key in place of an attested one.
+func (f *perimeterFixture) session(t *testing.T) *monitorSession {
+	t.Helper()
+	service := &owner.Service{ConfigPath: os.Getenv(envConfigPath), Home: os.UserHomeDir, IdentityFile: f.identity}
+	workload := &owner.Workload{Container: f.row, Environment: map[string]string{monitorOwnerEnv: f.owner}}
+	m, err := service.ConnectMonitor(t.Context(), owner.Scope{ControlplaneURL: os.Getenv(envCPURL), UserID: "user_owner"}, nil, workload, false, monitorTestVerifier{host: f.perimeter.host.PublicKey()})
+	require.NoError(t, err)
+	t.Cleanup(m.Close)
+	return &monitorSession{m}
+}
+
+// activity is the activity command in the perimeter group as the root command builds it, except that the Perimeter's
+// host key comes from the fixture instead of an attestation.
+func (f *perimeterFixture) activity(ctx context.Context, out io.Writer, args ...string) *cobra.Command {
+	identityOpts := &identityOptions{}
+	connect := func(streams commandIO, identityOpts *identityOptions, rootOpts *rootOptions, ctx context.Context, scope accountScope, cp *cpClient, row *workloadTarget, restoreDevice bool) (*monitorSession, error) {
+		f.restores = append(f.restores, restoreDevice)
+		service, err := ownerService(streams, identityOpts, cp)
+		if err != nil {
+			return nil, err
+		}
+		m, err := service.ConnectMonitor(ctx, owner.Scope(scope), cp.transport(), ownerWorkload(row), restoreDevice, monitorTestVerifier{host: f.perimeter.host.PublicKey()})
+		if err != nil {
+			return nil, err
+		}
+		return &monitorSession{m}, nil
+	}
+	group := newMonitorCommand()
+	group.AddCommand(newMonitorActivityCommand(testScopeClient, connect, identityOpts, f.rootOpts, &trustOptions{}))
+	addManagedCommands(defaultPollingOptions(), testAuthedClient, testScopeClient, identityOpts, &outputOptions{}, f.rootOpts, group)
+	group.SetContext(ctx)
+	if out != nil {
+		group.SetOut(out)
+	}
+	group.SetErr(io.Discard)
+	group.SilenceErrors, group.SilenceUsage = true, true
+	group.SetArgs(append([]string{"activity", f.row.ID, "--identity", f.identity}, args...))
+	return group
+}
+
+// run shows the Perimeter's activity on the process's own output, which is a pipe here.
+func (f *perimeterFixture) run(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, err := captureTestStdout(f.activity(t.Context(), nil, args...).Execute)
+	return string(out), err
+}
+
+func TestMonitorActivityPrintsRequestsWithoutRelinkingOrRestoringTheDevice(t *testing.T) {
+	f := newPerimeterFixture(t)
+	out, err := f.run(t)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	require.Len(t, lines, 3, out)
+	for i, request := range []string{"  denied  laptop  -  Delete a repository", "  allowed  work  github  repos.get", "  pending  work  github  Push to main"} {
+		require.True(t, strings.HasSuffix(lines[i], request), "line %d is %q", i+1, lines[i])
+	}
+	require.Equal(t, []bool{false}, f.restores)
+	seen := f.perimeter.calls()
+	require.Equal(t, []string{"GET /healthz", "POST /unlock", "GET /requests"}, seen.api)
+	unlock := seen.bodies["POST /unlock"]
+	require.NotEmpty(t, unlock["storage_key"])
+	require.NotContains(t, unlock, "device_key", "showing activity does not restore this device")
+	// Each channel opens with the generation saved before it, and the one the Perimeter reports is saved.
+	require.Equal(t, []uint64{0, fakePerimeterGeneration, fakePerimeterGeneration}, seen.minimums)
+	require.EqualValues(t, fakePerimeterGeneration, unlock["generation"])
+	dir := fixtureResourceDirectory(os.Getenv(envConfigPath), accountScope{ControlplaneURL: os.Getenv(envCPURL), UserID: "user_owner"}, f.row.ID, f.row.Name)
+	data, err := os.ReadFile(filepath.Join(dir, monitorProfileFile))
+	require.NoError(t, err)
+	var profile monitorProfile
+	require.NoError(t, json.Unmarshal(data, &profile))
+	require.EqualValues(t, fakePerimeterGeneration, profile.Generation)
+}
+
+func TestMonitorActivityFollowsAsJSONLinesUntilInterrupted(t *testing.T) {
+	f := newPerimeterFixture(t)
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		err := f.activity(ctx, writer, "--follow", "--output", "json").Execute()
+		writer.Close()
+		done <- err
+	}()
+	lines := bufio.NewReader(reader)
+	for _, id := range []string{"A", "B", "C"} {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatalf("no line for request %s: %v", id, <-done)
+		}
+		var record struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
+		require.Equal(t, id, record.ID)
+	}
+	interrupt()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "an interrupted command ends without an error")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command did not end when interrupted")
+	}
+}
+
+func TestMonitorActivityEndsWhenInterruptedDuringARequest(t *testing.T) {
+	f := newPerimeterFixture(t)
+	asked, release := make(chan struct{}, 1), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.perimeter.answerWith("GET /requests", func(http.ResponseWriter, *http.Request) {
+		asked <- struct{}{}
+		<-release
+	})
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	done := make(chan error, 1)
+	go func() { done <- f.activity(ctx, io.Discard).Execute() }()
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("the command ended before it asked for the requests: %v", err)
+	}
+	interrupt()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "an interrupted command ends without an error")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command waited for the Perimeter after it was interrupted")
+	}
+}
+
+func TestMonitorActivityRefusesAnUntrustedPerimeterBeforeConnecting(t *testing.T) {
+	for _, test := range []struct {
+		name, refusal string
+		distrust      func(*testing.T, *perimeterFixture)
+	}{
+		{"its config is not in a frozen trust file", "mode: frozen", func(t *testing.T, f *perimeterFixture) {
+			f.rootOpts.project = ""
+			require.NoError(t, os.WriteFile(os.Getenv(envKnownConfigs), []byte(`{"mode":"frozen","allow":{}}`), 0o600))
+		}},
+		{"its config is not its release's", "--dangerous skips this check", func(_ *testing.T, f *perimeterFixture) {
+			f.rootOpts.connections.verifyRelease = func(commandIO, containerView, bool) error {
+				return errors.New("its config differs from the release template")
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPerimeterFixture(t)
+			test.distrust(t, f)
+			_, err := f.run(t)
+			require.ErrorContains(t, err, test.refusal)
+			require.Empty(t, f.restores, "the command asked for a connection")
+			require.Zero(t, f.perimeter.calls().connections)
+		})
+	}
+}
+
+func TestMonitorActivityReportsWhatThePerimeterRefuses(t *testing.T) {
+	f := newPerimeterFixture(t)
+	f.perimeter.answerWith("GET /requests", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "requests.read is not allowed", http.StatusForbidden)
+	})
+	_, err := f.run(t)
+	require.EqualError(t, err, "Perimeter: 403 Forbidden: requests.read is not allowed")
+	// That run saved the Perimeter's generation, so a Perimeter that then serves an older state gets no channel.
+	f.perimeter.generation.Store(fakePerimeterGeneration - 1)
+	_, err = f.run(t)
+	var refused *ssh.OpenChannelError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, ssh.Prohibited, refused.Reason)
+	require.Equal(t, "stale generation", refused.Message)
+}
+
+func TestMonitorActivityRefusesAPerimeterThatReportsAnotherHostKey(t *testing.T) {
+	f := newPerimeterFixture(t)
+	f.perimeter.answerWith("POST /unlock", func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"generation": fakePerimeterGeneration, "host_key": authorizedLine(testSigner(t))})
+	})
+	_, err := f.run(t)
+	require.ErrorContains(t, err, "Perimeter reports a host key other than its attested one")
+	require.NotContains(t, f.perimeter.calls().api, "GET /requests")
+}
+
+func TestMonitorAnswersReachThePerimeterAsItsConsoleSendsThem(t *testing.T) {
+	f := newPerimeterFixture(t)
+	api := f.session(t).API()
+	require.NoError(t, api.Answer(t.Context(), "C", perimeter.Once, 0))
+	require.Equal(t, map[string]any{"decision": "once", "gaps": []any{"write", "unknown"}, "minutes": float64(0), "revision": float64(fakePerimeterRevision)},
+		f.perimeter.calls().bodies["POST /requests/C"], "an approval waives the gaps of the full record at the current policy revision")
+	require.NoError(t, api.Answer(t.Context(), "C", perimeter.Deny, 0))
+	require.Equal(t, map[string]any{"decision": "deny", "gaps": []any{}, "minutes": float64(0), "revision": float64(fakePerimeterRevision)},
+		f.perimeter.calls().bodies["POST /requests/C"], "a denial waives nothing")
+	require.Equal(t, []string{"GET /healthz", "POST /unlock", "GET /requests/C", "GET /policy", "POST /requests/C", "GET /policy", "POST /requests/C"}, f.perimeter.calls().api)
+	require.EqualError(t, api.Answer(t.Context(), "gone", perimeter.Once, 0), "Perimeter: 404 Not Found: no such request")
+}
+
+func TestMonitorPanelForwardsTheConsoleAndItsSession(t *testing.T) {
+	f := newPerimeterFixture(t)
+	session := f.session(t)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	command := &cobra.Command{}
+	command.SetContext(ctx)
+	command.SetIn(strings.NewReader(""))
+	command.SetOut(writer)
+	command.SetErr(io.Discard)
+	done := make(chan error, 1)
+	go func() {
+		err := serveMonitorPanel(command, session, "127.0.0.1:0", openBrowser)
+		writer.Close()
+		done <- err
+	}()
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		t.Fatalf("no panel: %v", <-done)
+	}
+	panel, err := url.Parse(strings.TrimSpace(strings.TrimPrefix(line, "Local Perimeter panel: ")))
+	require.NoError(t, err)
+	get := func(path, token string) (int, string) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+panel.Host+path, nil)
+		require.NoError(t, err)
+		if token != "" {
+			request.Header.Set(perimeterSessionHeader, token)
+		}
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		return response.StatusCode, string(body)
+	}
+	status, body := get(panel.Path, "")
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, fakePerimeterConsole, body)
+	status, body = get("/api/requests", strings.TrimPrefix(panel.Fragment, "session="))
+	require.Equal(t, http.StatusOK, status)
+	require.JSONEq(t, fakePerimeterRequests, body)
+	status, _ = get("/api/requests", "")
+	require.Equal(t, http.StatusUnauthorized, status, "the Perimeter's API needs the panel's session")
+	stop()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panel did not stop when the command ended")
+	}
+}
+
+func TestMonitorActivityHelpNamesItsKeys(t *testing.T) {
+	t.Setenv(envConfigPath, t.TempDir())
+	var out bytes.Buffer
+	root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
+	root.SetArgs([]string{"perimeter", "activity", "--help"})
+	require.NoError(t, root.Execute())
+	for _, want := range []string{"j/k move", "a allows", "t allows", "15 minutes", "d denies", "q quits", "oldest first", "--follow", "--dangerous", "--output", "--identity"} {
+		require.Contains(t, out.String(), want)
+	}
 }
 
 func freeAddress(t *testing.T) string {

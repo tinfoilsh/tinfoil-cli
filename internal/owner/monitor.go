@@ -1,21 +1,18 @@
 package owner
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	perimeter "github.com/tinfoilsh/confidential-agent-monitor/client/owner"
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/statefile"
 	"github.com/tinfoilsh/tinfoil-go/verify"
@@ -25,9 +22,6 @@ import (
 const (
 	MonitorRepo     = "tinfoilsh/confidential-agent-monitor"
 	MonitorOwnerEnv = "MONITOR_OWNER_PUBLIC_KEY"
-
-	// A relayed sandbox attestation is up to 32 MiB before base64 and JSON.
-	maxMonitorReplyBytes = 48 << 20
 
 	monitorRequestTimeout = time.Minute
 )
@@ -198,8 +192,7 @@ func (m *Monitor) unlock(restoreDevice bool) error {
 	if err := m.request(http.MethodPost, "/unlock", input, &view); err != nil {
 		return err
 	}
-	reported, _, _, _, err := ssh.ParseAuthorizedKey([]byte(view.HostKey))
-	if err != nil || !bytes.Equal(reported.Marshal(), m.hostKey.Marshal()) {
+	if !perimeter.SameHostKey(view.HostKey, m.hostKey) {
 		return errors.New("Perimeter reports a host key other than its attested one")
 	}
 	m.view = view
@@ -287,58 +280,14 @@ func (s *Service) monitorRecord(scope Scope, row *Workload) (string, error) {
 
 // Owner API calls use the UI's attested channel and persist its generation acknowledgments.
 func monitorOwnerRequest(client *ssh.Client, dir, method, path string, input, out any) error {
-	var data []byte
-	if input != nil {
-		var err error
-		if data, err = json.Marshal(input); err != nil {
-			return err
-		}
-		defer clear(data)
-	}
 	timer := time.AfterFunc(monitorRequestTimeout, func() { client.Close() })
 	defer timer.Stop()
-	token := panelToken()
-	ch, err := OpenChannel(client, dir, "owner.perimeter", token)
-	if err != nil {
-		return err
+	err := perimeter.OverSSH(client, profileGenerations(dir)).Call(context.Background(), method, path, input, out)
+	var status *perimeter.StatusError
+	if errors.As(err, &status) {
+		return fmt.Errorf("Perimeter: %d %s: %s", status.Status, http.StatusText(status.Status), controlplane.ErrorMessage(status.Body))
 	}
-	defer ch.Close()
-	req, err := http.NewRequest(method, "http://owner.perimeter/api"+path, bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	if input != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("X-Tinfoil-Session", token)
-	if err := req.Write(ch); err != nil {
-		return err
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(ch), req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	reply, err := io.ReadAll(io.LimitReader(resp.Body, maxMonitorReplyBytes+1))
-	if err != nil {
-		return err
-	}
-	if len(reply) > maxMonitorReplyBytes {
-		return errors.New("Perimeter response is too large")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Perimeter: %s: %s", resp.Status, controlplane.ErrorMessage(reply))
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(reply, out)
-}
-
-func panelToken() string {
-	token := make([]byte, 32)
-	rand.Read(token)
-	return base64.RawURLEncoding.EncodeToString(token)
+	return err
 }
 
 func (m *Monitor) Close() { m.close() }
@@ -358,33 +307,19 @@ func (m *Monitor) OpenChannel(host, token string) (ssh.Channel, error) {
 }
 
 func (m *Monitor) ForwardPanel(ctx context.Context, listener net.Listener, token string) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() { m.client.Wait(); stop() }()
-	go func() { <-ctx.Done(); listener.Close(); m.client.Close() }()
-	for {
-		local, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		go func() {
-			defer local.Close()
-			stop := context.AfterFunc(ctx, func() { local.Close() })
-			defer stop()
-			remote, err := m.OpenChannel(listener.Addr().String(), token)
-			if err != nil {
-				return
-			}
-			defer remote.Close()
-			done := make(chan struct{})
-			go func() { io.Copy(remote, local); remote.CloseWrite(); close(done) }()
-			io.Copy(local, remote)
-			local.Close()
-			remote.Close()
-			<-done
-		}()
+	return perimeter.ForwardPanel(ctx, m.client, profileGenerations(m.dir), listener, token)
+}
+
+// API calls the Perimeter's owner API as the rest of Monitor does. A call whose context ends closes the connection.
+func (m *Monitor) API() perimeter.API { return perimeter.API{Caller: monitorCaller{m}} }
+
+type monitorCaller struct{ monitor *Monitor }
+
+func (c monitorCaller) Call(ctx context.Context, method, path string, input, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	stop := context.AfterFunc(ctx, func() { c.monitor.client.Close() })
+	defer stop()
+	return c.monitor.request(method, path, input, out)
 }
