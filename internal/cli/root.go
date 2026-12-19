@@ -51,7 +51,7 @@ var docsPages = map[string]string{
 	"tinfoil":                    "sdk/cli-sdk",
 	"tinfoil attest-ssh":         "containers/attested-ssh",
 	"tinfoil bunker":             "",
-	"tinfoil release":            "containers/cli",
+	"tinfoil release":            "containers/config-registry",
 	"tinfoil container":          "containers/cli",
 	"tinfoil container cancel":   "containers/updates",
 	"tinfoil container connect":  "containers/connecting",
