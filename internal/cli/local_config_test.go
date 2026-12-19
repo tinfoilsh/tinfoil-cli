@@ -66,6 +66,33 @@ func TestCreateLocalConfig(t *testing.T) {
 	}
 }
 
+func TestCreateLocalConfigReplacesAnInstance(t *testing.T) {
+	commandState := newCommandFixture()
+
+	path, data, _ := localConfigFixture(t)
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"id":"`+testReplacedContainerID+`","name":"old-app","source":"local","status":"running"}`)
+			return
+		}
+		var body map[string]any
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			return
+		}
+		assert.Equal(t, map[string]any{"name": "app", "source": containerSourceLocal, "config": base64.StdEncoding.EncodeToString(data), "replace_container_id": testReplacedContainerID}, body)
+		io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","source":"local","status":"deploying"}`)
+	}))
+	defer server.Close()
+	configureContainerPromotionTest(commandState, t, server.URL)
+	_, err := captureTestStdout(func() error {
+		return executeLifecycleCLI(commandState, t, "container", "create", "app", "--config", path, "--replace", testReplacedContainerID, "--no-wait")
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"GET /api/containers/" + testReplacedContainerID, "POST /api/containers"}, paths)
+}
+
 func TestCreateLocalConfigRejectsUnsupportedSelections(t *testing.T) {
 	commandState := newCommandFixture()
 
@@ -79,7 +106,7 @@ func TestCreateLocalConfigRejectsUnsupportedSelections(t *testing.T) {
 		{[]string{"--release", "v1"}, "none of the others can be"},
 		{[]string{"--source", containerSourceGitHub}, "--config requires --source local"},
 		{[]string{"--source", containerSourceRegistry}, "--config requires --source local"},
-		{[]string{"--replace", testContainerID}, "local configs do not support --replace"},
+		{[]string{"--replace", "old-app"}, "--replace requires a container ID"},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

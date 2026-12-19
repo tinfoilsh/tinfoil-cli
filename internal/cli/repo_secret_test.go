@@ -5,7 +5,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRepoSecretCommandsUseScopedEndpoints(t *testing.T) {
@@ -105,6 +109,59 @@ func TestRepoSecretCommandsUseScopedEndpoints(t *testing.T) {
 	}
 }
 
+func TestRepoSecretCommandsNameTheConfigSource(t *testing.T) {
+	const secret = `{"id":"one","name":"DATABASE_URL","scope":"repo"}`
+	commands := [][]string{
+		{"list", "acme/app"},
+		{"get", "acme/app", "DATABASE_URL"},
+		{"create", "acme/app", "DATABASE_URL", "--value", "one"},
+		{"set", "acme/app", "DATABASE_URL", "--value", "two"},
+		{"delete", "acme/app", "DATABASE_URL"},
+	}
+	for _, test := range []struct {
+		name, query, wantErr string
+		source               []string
+	}{
+		{name: "a GitHub repository by default"},
+		{name: "a GitHub repository when named", source: []string{"--source", "github"}},
+		{name: "a registry project", source: []string{"--source", "registry"}, query: "?source=registry"},
+		{name: "an unknown source", source: []string{"--source", "local"}, wantErr: "--source must be github or registry"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests []string
+			commandAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.RequestURI())
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/secrets") {
+					io.WriteString(w, "["+secret+"]")
+					return
+				}
+				io.WriteString(w, secret)
+			})
+			for _, command := range commands {
+				root := newRootCommandWithDependencies(commandDependencies{out: io.Discard, err: io.Discard})
+				root.SetArgs(slices.Concat([]string{"repo", "secret"}, command, test.source))
+				err := root.Execute()
+				if test.wantErr != "" {
+					require.ErrorContains(t, err, test.wantErr)
+					continue
+				}
+				require.NoError(t, err)
+			}
+			if test.wantErr != "" {
+				require.Empty(t, requests)
+				return
+			}
+			require.Equal(t, []string{
+				"GET /api/repositories/acme/app/secrets" + test.query,
+				"GET /api/repositories/acme/app/secrets/DATABASE_URL" + test.query,
+				"POST /api/repositories/acme/app/secrets" + test.query,
+				"PUT /api/repositories/acme/app/secrets/DATABASE_URL" + test.query,
+				"DELETE /api/repositories/acme/app/secrets/DATABASE_URL" + test.query,
+			}, requests)
+		})
+	}
+}
+
 func TestRepoSecretScopeAndPathEscaping(t *testing.T) {
 	repository, err := parseRepository("acme/my app")
 	if err != nil {
@@ -119,7 +176,7 @@ func TestRepoSecretScopeAndPathEscaping(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &cpClient{baseURL: server.URL, http: server.Client()}
-	secrets, err := listSecrets(client, "/api/repositories/acme/app/secrets")
+	secrets, err := listSecrets(client, "/api/repositories/acme/app/secrets", nil)
 	if err != nil {
 		t.Fatalf("list repository secrets: %v", err)
 	}

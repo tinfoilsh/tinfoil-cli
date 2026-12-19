@@ -99,6 +99,7 @@ type commandFixture struct {
 	repoBuildStatusOpts   *repoBuildStatusOptions
 	repoConfigGetOpts     *repoConfigGetOptions
 	repoConfigPROpts      *repoConfigPROptions
+	repoSecretOpts        *repoSecretOptions
 	rootOpts              *rootOptions
 	sandboxActionOpts     *sandboxActionOptions
 	secretValueOpts       *secretValueOptions
@@ -236,6 +237,7 @@ func newCommandFixture() *commandFixture {
 		repoBuildStatusOpts:   &repoBuildStatusOptions{},
 		repoConfigGetOpts:     &repoConfigGetOptions{},
 		repoConfigPROpts:      &repoConfigPROptions{},
+		repoSecretOpts:        &repoSecretOptions{},
 		rootOpts:              &rootOptions{registryOrigin: func() (string, error) { return testAccounts().registryControlplaneURL(testStreams()) }, connections: connectionDependencies{verifyRelease: func(commandIO, containerView, bool) error { return nil }}},
 		sandboxActionOpts:     &sandboxActionOptions{},
 		secretValueOpts:       &secretValueOptions{},
@@ -306,12 +308,12 @@ func newCommandFixture() *commandFixture {
 	f.repoConfigPRCmd = newRepoConfigPRCommand(testAuthedClient, f.outputOpts, f.repoConfigPROpts)
 	f.repoPRCmd = newRepoPRCommand(testAuthedClient, f.outputOpts)
 	f.repoPRStatusCmd = newRepoPRStatusCommand(testAuthedClient, f.outputOpts)
-	f.repoSecretCmd = newRepoSecretCommand(testAuthedClient, f.outputOpts)
-	f.repoSecretCreateCmd = newRepoSecretCreateCommand(testAuthedClient, f.secretValueOpts)
-	f.repoSecretDeleteCmd = newRepoSecretDeleteCommand(testAuthedClient)
-	f.repoSecretGetCmd = newRepoSecretGetCommand(testAuthedClient, f.outputOpts)
-	f.repoSecretListCmd = newRepoSecretListCommand(testAuthedClient, f.outputOpts)
-	f.repoSecretSetCmd = newRepoSecretSetCommand(testAuthedClient, f.secretValueOpts)
+	f.repoSecretCmd = newRepoSecretCommand(testAuthedClient, f.outputOpts, f.repoSecretOpts)
+	f.repoSecretCreateCmd = newRepoSecretCreateCommand(testAuthedClient, f.repoSecretOpts, f.secretValueOpts)
+	f.repoSecretDeleteCmd = newRepoSecretDeleteCommand(testAuthedClient, f.repoSecretOpts)
+	f.repoSecretGetCmd = newRepoSecretGetCommand(testAuthedClient, f.outputOpts, f.repoSecretOpts)
+	f.repoSecretListCmd = newRepoSecretListCommand(testAuthedClient, f.outputOpts, f.repoSecretOpts)
+	f.repoSecretSetCmd = newRepoSecretSetCommand(testAuthedClient, f.repoSecretOpts, f.secretValueOpts)
 	f.rootCmd = newRootCommand()
 	f.sandboxCmd = newSandboxCommand(f.pollingOpts, testAuthedClient, testScopeClient, f.identityOpts, f.outputOpts, f.rootOpts)
 	f.sandboxDeleteCmd = newSandboxDeleteCommand(f.pollingOpts, testAuthedClient, testScopeClient, f.identityOpts, f.outputOpts, f.rootOpts, f.sandboxActionOpts, f.trustOpts)

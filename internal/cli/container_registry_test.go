@@ -99,7 +99,6 @@ func TestCreateRejectsInvalidSourceSelection(t *testing.T) {
 	}{
 		{[]string{"--source", "unknown", "--release", "v1"}, "--source must be"},
 		{[]string{"--source", "registry", "--tag", "v1"}, "use --release"},
-		{[]string{"--source", "registry", "--release", "v1", "--replace", testContainerID}, "registry configs do not support --replace"},
 		{[]string{"--source", "registry"}, "at least one of the flags"},
 		{[]string{"--source", "registry", "--release", "v1"}, "use --project instead of --repo"},
 		{[]string{"--tag", "v1", "--release", "v2"}, "none of the others can be"},
@@ -140,6 +139,59 @@ func TestCreateRegistryAttachesVolumesBeforeDeploy(t *testing.T) {
 		"POST /api/containers/" + testContainerID + "/deploy",
 		"GET /api/volumes",
 	}, fixture.paths)
+}
+
+func TestCreateRegistryReplacesAnInstance(t *testing.T) {
+	commandState := newCommandFixture()
+
+	for _, test := range []struct {
+		name     string
+		args     []string
+		diskHost string
+		paths    []string
+		wantErr  string
+	}{
+		{name: "alone", args: []string{"--replace", testReplacedContainerID}, paths: []string{
+			"GET /api/containers/" + testReplacedContainerID,
+			"POST /api/containers",
+			"POST /api/containers/" + testContainerID + "/deploy",
+			"GET /api/volumes",
+		}},
+		{name: "with the disk of the replaced instance", args: []string{"--replace", testReplacedContainerID, "--volume", "data-vol"}, diskHost: "inf13", paths: []string{
+			"GET /api/containers/" + testReplacedContainerID,
+			"GET /api/volumes",
+			"POST /api/containers",
+			"PUT /api/containers/" + testContainerID + "/volumes/data",
+			"POST /api/containers/" + testContainerID + "/deploy",
+			"GET /api/volumes",
+		}},
+		{name: "named instead of identified", args: []string{"--replace", "old-app"}, wantErr: "--replace requires a container ID"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gateEnv(t, "")
+			fixture := newCreateFlowFixture()
+			fixture.mounts = []volumeSlot{{Name: "data"}}
+			fixture.volumes[0].ContainerID = testReplacedContainerID
+			server := fixture.serve(t)
+			defer server.Close()
+			configureContainerPromotionTest(commandState, t, server.URL)
+			_, err := captureTestStdout(func() error {
+				return executeLifecycleCLI(commandState, t, append([]string{"container", "create", "app", "--project", "acme/app", "--release", "v1.2.3", "--no-wait"}, test.args...)...)
+			})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				require.Empty(t, fixture.paths)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, test.paths, fixture.paths)
+			body := map[string]any{"name": "app", "source": containerSourceRegistry, "repo": "acme/app", "revision": "v1.2.3", "replace_container_id": testReplacedContainerID}
+			if test.diskHost != "" {
+				body["host_name"] = test.diskHost
+			}
+			require.Equal(t, body, fixture.bodies["POST /api/containers"])
+		})
+	}
 }
 
 func TestRegistryConnectionPinsNameAndDigest(t *testing.T) {
