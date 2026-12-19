@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
+	"github.com/tinfoilsh/tinfoil-cli/internal/statefile"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -236,6 +237,28 @@ func TestMonitorUnlockMissingDeviceKey(t *testing.T) {
 	require.ErrorContains(t, err, "restore Perimeter device key")
 	require.ErrorContains(t, err, filepath.Join(dir, MonitorDeviceKeyName))
 	require.NoFileExists(t, filepath.Join(dir, MonitorDeviceKeyName), "restoration must not replace a lost key")
+}
+
+func TestProfileGenerationsKeepTheNewestGeneration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ProfileFile)
+	saved := profileGenerations(dir)
+	_, err := saved.Generation()
+	require.ErrorIs(t, err, os.ErrNotExist, "no channel opens without a profile")
+	require.NoError(t, writeStorageJSON(path, Profile{Domain: "perimeter.example", HostKey: "ssh-ed25519 AAAA", Generation: 5}, false))
+	for _, step := range []struct{ reported, saved uint64 }{{3, 5}, {5, 5}, {9, 9}, {7, 9}} {
+		require.NoError(t, saved.Advance(step.reported))
+		generation, err := saved.Generation()
+		require.NoError(t, err)
+		require.Equal(t, step.saved, generation, "after the Perimeter reported %d", step.reported)
+	}
+	var profile Profile
+	require.NoError(t, readStorageJSON(path, &profile))
+	require.Equal(t, Profile{Domain: "perimeter.example", HostKey: "ssh-ed25519 AAAA", Generation: 9}, profile, "saving a generation keeps the rest of the profile")
+	unlock, err := statefile.Lock(path)
+	require.NoError(t, err)
+	defer unlock()
+	require.ErrorIs(t, saved.Advance(10), statefile.ErrLocked, "a generation is saved only under the profile lock")
 }
 
 func freeAddress(t *testing.T) string {
