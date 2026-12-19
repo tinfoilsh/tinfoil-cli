@@ -93,22 +93,27 @@ func openOwnerChannel(client *ssh.Client, dir, host, token string) (ssh.Channel,
 	return owner.OpenChannel(client, dir, host, token)
 }
 
+// resolveMonitor looks up the Perimeter called name and verifies its workload.
+func resolveMonitor(cmd *cobra.Command, newScope scopeClientFactory, rootOpts *rootOptions, trustOpts *trustOptions, name string) (accountScope, *cpClient, *containerView, *workloadTarget, error) {
+	fmt.Fprintln(cmd.ErrOrStderr(), "Looking up Perimeter "+name)
+	scope, cp, err := newScope(commandStreams(cmd))
+	if err != nil {
+		return accountScope{}, nil, nil, nil, err
+	}
+	row, err := resolveContainerDetail(cp, name)
+	if err != nil {
+		return accountScope{}, nil, nil, nil, err
+	}
+	target, err := resolveWorkload(commandStreams(cmd), rootOpts, trustOpts, *row, monitorRepo, rootOpts.pin())
+	return scope, cp, row, target, err
+}
+
 func newMonitorOpenCommand(newScope scopeClientFactory, identityOpts *identityOptions, rootOpts *rootOptions, trustOpts *trustOptions, openBrowser func(string) error) *cobra.Command {
 	command := &cobra.Command{
 		Use: "open [id|name]", Short: "Unlock and forward the Perimeter UI over attested SSH", Args: cobra.ExactArgs(1),
 		Long: "Also restores this device's bunker connectivity.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			fmt.Fprintln(cmd.ErrOrStderr(), "Looking up Perimeter "+name)
-			scope, cp, err := newScope(commandStreams(cmd))
-			if err != nil {
-				return err
-			}
-			row, err := resolveContainerDetail(cp, name)
-			if err != nil {
-				return err
-			}
-			target, err := resolveWorkload(commandStreams(cmd), rootOpts, trustOpts, *row, monitorRepo, rootOpts.pin())
+			scope, cp, row, target, err := resolveMonitor(cmd, newScope, rootOpts, trustOpts, args[0])
 			if err != nil {
 				return err
 			}
@@ -139,17 +144,7 @@ Outside a terminal, or with --follow or --output json, requests are printed as l
 the list once, oldest first, and with --follow also new requests and changes of state.
 With --output json each line is one request as JSON.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			fmt.Fprintln(cmd.ErrOrStderr(), "Looking up Perimeter "+name)
-			scope, cp, err := newScope(commandStreams(cmd))
-			if err != nil {
-				return err
-			}
-			row, err := resolveContainerDetail(cp, name)
-			if err != nil {
-				return err
-			}
-			target, err := resolveWorkload(commandStreams(cmd), rootOpts, trustOpts, *row, monitorRepo, rootOpts.pin())
+			scope, cp, _, target, err := resolveMonitor(cmd, newScope, rootOpts, trustOpts, args[0])
 			if err != nil {
 				return err
 			}
