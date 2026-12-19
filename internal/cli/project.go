@@ -234,7 +234,13 @@ func resolveProject(client *cpClient, identifier string) (*projectView, error) {
 			return &projects[i], nil
 		}
 	}
-	return nil, fmt.Errorf("no project matching %q (use the project ID, owner/repo, or `tinfoil project list`)", identifier)
+	// The control plane names a registry project /org/project, and --project takes org/project.
+	for i := range projects {
+		if projects[i].Source == containerSourceRegistry && strings.TrimPrefix(projects[i].Repo, "/") == identifier {
+			return &projects[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no project matching %q (use the project ID, owner/repo, org/project, or `tinfoil project list`)", identifier)
 }
 
 func patchProject(client *cpClient, projectID string, body map[string]any) (projectView, error) {
