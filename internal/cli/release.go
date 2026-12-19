@@ -16,11 +16,14 @@ const (
 	releasesPath             = "/api/config-registry/v2/revisions"
 	releaseVisibilityPublic  = "public"
 	releaseVisibilityPrivate = "private"
+	releaseRenewalAuto       = "auto"
+	releaseRenewalOff        = "off"
 	releaseTablePadding      = 2
 	releaseNoExpiry          = "-"
 )
 
 type registryRelease struct {
+	ID             string     `json:"id"`
 	Name           string     `json:"name"`
 	Digest         string     `json:"digest"`
 	Private        bool       `json:"private"`
@@ -35,6 +38,13 @@ func (r registryRelease) visibility() string {
 		return releaseVisibilityPrivate
 	}
 	return releaseVisibilityPublic
+}
+
+func (r registryRelease) renewal() string {
+	if r.AutoRenew {
+		return releaseRenewalAuto
+	}
+	return releaseRenewalOff
 }
 
 func (r registryRelease) state(now time.Time) string {
@@ -60,11 +70,20 @@ func newReleaseCommand(newClient authenticatedClientFactory, outputOpts *outputO
 	releaseCmd := &cobra.Command{
 		Use:     "release",
 		Aliases: []string{"releases"},
-		Short:   "Publish and list registry releases",
+		Short:   "Publish and list registry releases, and switch their renewal",
 	}
 	releaseCmd.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
-	releaseCmd.AddCommand(newReleasePublishCommand(newClient, outputOpts, &releasePublishOptions{}), newReleaseListCommand(newClient, outputOpts))
+	releaseCmd.AddCommand(newReleasePublishCommand(newClient, outputOpts, &releasePublishOptions{}), newReleaseListCommand(newClient, outputOpts), newReleaseRenewCommand(newClient, outputOpts, &releaseRenewOptions{}))
 	return releaseCmd
+}
+
+// releaseName is the registry name of a project's release, /org/project/version.
+func releaseName(project, version string) (string, error) {
+	name := "/" + project + "/" + version
+	if _, _, err := configendorsement.ParseName(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func newReleasePublishCommand(newClient authenticatedClientFactory, outputOpts *outputOptions, releasePublishOpts *releasePublishOptions) *cobra.Command {
@@ -74,8 +93,8 @@ func newReleasePublishCommand(newClient authenticatedClientFactory, outputOpts *
 		Example: `  tinfoil release publish tinfoil-config.yml --project org/project --version v1.2.3`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := "/" + releasePublishOpts.publishProject + "/" + releasePublishOpts.publishVersion
-			if _, _, err := configendorsement.ParseName(name); err != nil {
+			name, err := releaseName(releasePublishOpts.publishProject, releasePublishOpts.publishVersion)
+			if err != nil {
 				return err
 			}
 			config, err := connection.ReadConfig(args[0])
@@ -157,25 +176,100 @@ func newReleaseListCommand(newClient authenticatedClientFactory, outputOpts *out
 			}
 			releases := []json.RawMessage{}
 			for _, prefix := range prefixes {
-				query := url.Values{"prefix": []string{prefix}}
-				for {
-					var page struct {
-						Revisions []json.RawMessage `json:"revisions"`
-						NextAfter string            `json:"next_after"`
-					}
-					if _, err := client.do("GET", releasesPath, query, nil, &page); err != nil {
-						return err
-					}
-					releases = append(releases, page.Revisions...)
-					if page.NextAfter == "" {
-						break
-					}
-					query.Set("after", page.NextAfter)
+				listed, err := listReleases(client, prefix)
+				if err != nil {
+					return err
 				}
+				releases = append(releases, listed...)
 			}
 			return renderReleases(commandStreams(cmd), outputOpts, releases)
 		},
 	}
+}
+
+// listReleases reads every page of the releases under prefix.
+func listReleases(client *cpClient, prefix string) ([]json.RawMessage, error) {
+	var releases []json.RawMessage
+	query := url.Values{"prefix": []string{prefix}}
+	for {
+		var page struct {
+			Revisions []json.RawMessage `json:"revisions"`
+			NextAfter string            `json:"next_after"`
+		}
+		if _, err := client.do("GET", releasesPath, query, nil, &page); err != nil {
+			return nil, err
+		}
+		releases = append(releases, page.Revisions...)
+		if page.NextAfter == "" {
+			return releases, nil
+		}
+		query.Set("after", page.NextAfter)
+	}
+}
+
+// findRelease returns the release of exactly this name, or nil when there is
+// none. The registry lists by prefix, so the name is matched here.
+func findRelease(client *cpClient, name string) (*registryRelease, error) {
+	listed, err := listReleases(client, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, raw := range listed {
+		var release registryRelease
+		if err := json.Unmarshal(raw, &release); err != nil {
+			return nil, fmt.Errorf("decoding release: %w", err)
+		}
+		if release.Name == name {
+			return &release, nil
+		}
+	}
+	return nil, nil
+}
+
+func newReleaseRenewCommand(newClient authenticatedClientFactory, outputOpts *outputOptions, releaseRenewOpts *releaseRenewOptions) *cobra.Command {
+	releaseRenewCmd := &cobra.Command{
+		Use:   "renew",
+		Short: "Switch the automatic renewal of a release on, or off with --off",
+		Example: `  tinfoil release renew --project org/project --version v1.2.3
+  tinfoil release renew --project org/project --version v1.2.3 --off`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := releaseName(releaseRenewOpts.renewProject, releaseRenewOpts.renewVersion)
+			if err != nil {
+				return err
+			}
+			client, err := newClient(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			release, err := findRelease(client, name)
+			if err != nil {
+				return err
+			}
+			if release == nil {
+				return fmt.Errorf("no release named %s; see `tinfoil release list %s`", name, releaseRenewOpts.renewProject)
+			}
+			var raw json.RawMessage
+			if _, err := client.do("PATCH", pathf(releasesPath+"/%s", release.ID), nil, map[string]any{"auto_renew": !releaseRenewOpts.renewOff}, &raw); err != nil {
+				return err
+			}
+			if outputOpts.outputFormat == "json" {
+				return printJSON(commandStreams(cmd), raw)
+			}
+			var renewed registryRelease
+			if err := json.Unmarshal(raw, &renewed); err != nil {
+				return fmt.Errorf("decoding release: %w", err)
+			}
+			fmt.Fprintf(commandStreams(cmd).out, "Renewal of %s: %s\n", renewed.Name, renewed.renewal())
+			return nil
+		},
+	}
+	releaseRenewCmd.Flags().StringVar(&releaseRenewOpts.renewProject, "project", "", "Registry project (org/project)")
+	releaseRenewCmd.Flags().StringVar(&releaseRenewOpts.renewVersion, "version", "", "Name of the release, such as v1.2.3")
+	releaseRenewCmd.Flags().BoolVar(&releaseRenewOpts.renewOff, "off", false, "Switch automatic renewal off")
+	_ = releaseRenewCmd.MarkFlagRequired("project")
+	_ = releaseRenewCmd.MarkFlagRequired("version")
+	return releaseRenewCmd
 }
 
 func renderReleases(streams commandIO, outputOpts *outputOptions, releases []json.RawMessage) error {
@@ -194,11 +288,7 @@ func renderReleases(streams commandIO, outputOpts *outputOptions, releases []jso
 		if err := json.Unmarshal(raw, &release); err != nil {
 			return fmt.Errorf("decoding release: %w", err)
 		}
-		renewal := "off"
-		if release.AutoRenew {
-			renewal = "auto"
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\tsha256:%s\n", release.Name, release.state(now), release.visibility(), renewal, release.expiry(), release.Digest)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\tsha256:%s\n", release.Name, release.state(now), release.visibility(), release.renewal(), release.expiry(), release.Digest)
 	}
 	return table.Flush()
 }

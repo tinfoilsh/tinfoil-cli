@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -136,6 +137,89 @@ func TestReleaseListShowsEveryPage(t *testing.T) {
 			root.SetArgs(append([]string{"release", "list", "-o", "json"}, test.args...))
 			require.NoError(t, root.Execute())
 			require.JSONEq(t, "["+pending+","+endorsed+","+expired+","+withdrawn+"]", out.String())
+		})
+	}
+}
+
+const testReleaseID = "33333333-3333-4333-8333-333333333333"
+
+func TestReleaseRenewSwitchesTheNamedRelease(t *testing.T) {
+	const earlier = `{"id":"44444444-4444-4444-8444-444444444444","name":"/acme/app/v1.2.2","digest":"` + registryConfigDigest + `","auto_renew":true}`
+	const listed = `{"id":"` + testReleaseID + `","name":"/acme/app/v1.2.3","digest":"` + registryConfigDigest + `","auto_renew":%t}`
+	for _, test := range []struct {
+		name, want string
+		flags      []string
+		renew      bool
+	}{
+		{name: "on", renew: true, want: "Renewal of /acme/app/v1.2.3: auto\n"},
+		{name: "off", flags: []string{"--off"}, want: "Renewal of /acme/app/v1.2.3: off\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			answer := fmt.Sprintf(`{"id":"`+testReleaseID+`","name":"/acme/app/v1.2.3","digest":"`+registryConfigDigest+`","private":false,"scope":"https://registry.tinfoil.sh/scopes/public","auto_renew":%t,"approved":true}`, test.renew)
+			var requests []string
+			commandAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.RequestURI())
+				switch {
+				case r.Method == http.MethodPatch:
+					var body map[string]any
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+						return
+					}
+					assert.Equal(t, map[string]any{"auto_renew": test.renew}, body)
+					io.WriteString(w, answer)
+				case r.URL.Query().Get("after") == "":
+					io.WriteString(w, `{"revisions":[`+earlier+`],"next_after":"/acme/app/v1.2.2"}`)
+				default:
+					fmt.Fprintf(w, `{"revisions":[`+listed+`],"next_after":null}`, !test.renew)
+				}
+			})
+			var out bytes.Buffer
+			root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
+			root.SetArgs(append([]string{"release", "renew", "--project", "acme/app", "--version", "v1.2.3"}, test.flags...))
+			require.NoError(t, root.Execute())
+			require.Equal(t, []string{
+				"GET " + releasesPath + "?prefix=%2Facme%2Fapp%2Fv1.2.3",
+				"GET " + releasesPath + "?after=%2Facme%2Fapp%2Fv1.2.2&prefix=%2Facme%2Fapp%2Fv1.2.3",
+				"PATCH " + releasesPath + "/" + testReleaseID,
+			}, requests)
+			require.Equal(t, test.want, out.String())
+
+			out.Reset()
+			root.SetArgs(append([]string{"release", "renew", "--project", "acme/app", "--version", "v1.2.3", "-o", "json"}, test.flags...))
+			require.NoError(t, root.Execute())
+			require.JSONEq(t, answer, out.String())
+		})
+	}
+}
+
+func TestReleaseRenewReportsARefusal(t *testing.T) {
+	t.Setenv(envNoUpdateCheck, "1")
+	const noReplica = "auto-renew requires a running replica of this revision"
+	for _, test := range []struct {
+		name, project, version, want string
+		requests                     []string
+	}{
+		{name: "from the registry", project: "acme/app", version: "v1.2.3", want: noReplica, requests: []string{http.MethodGet, http.MethodPatch}},
+		{name: "of a release that does not exist", project: "acme/app", version: "v1.2", want: "no release named /acme/app/v1.2; see `tinfoil release list acme/app`", requests: []string{http.MethodGet}},
+		{name: "of a name without a project", project: "acme", version: "v1.2.3", want: `invalid config identity "/acme"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests []string
+			commandAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method)
+				if r.Method == http.MethodPatch {
+					w.WriteHeader(http.StatusConflict)
+					json.NewEncoder(w).Encode(map[string]string{"error": noReplica, "code": "CONFLICT"})
+					return
+				}
+				io.WriteString(w, `{"revisions":[{"id":"`+testReleaseID+`","name":"/acme/app/v1.2.3"}],"next_after":null}`)
+			})
+			var out, stderr bytes.Buffer
+			status := run([]string{"release", "renew", "--project", test.project, "--version", test.version}, commandDependencies{out: &out, err: &stderr})
+			require.Equal(t, 1, status)
+			require.Equal(t, test.requests, requests)
+			require.Empty(t, out.String())
+			require.Contains(t, stderr.String(), "Error: "+test.want+"\n")
 		})
 	}
 }

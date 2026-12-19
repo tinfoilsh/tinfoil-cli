@@ -31,6 +31,12 @@ type releasePublishOptions struct {
 	publishVersion     string
 }
 
+type releaseRenewOptions struct {
+	renewOff     bool
+	renewProject string
+	renewVersion string
+}
+
 type containerCancelOptions struct {
 	cancelRollbackLatest bool
 }
