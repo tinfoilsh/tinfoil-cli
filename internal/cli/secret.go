@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -39,7 +40,7 @@ func newSecretListCommand(newClient authenticatedClientFactory, outputOpts *outp
 			if err != nil {
 				return err
 			}
-			list, err := listSecrets(client, "/api/secrets")
+			list, err := listSecrets(client, "/api/secrets", nil)
 			if err != nil {
 				return err
 			}
@@ -60,7 +61,7 @@ func newSecretGetCommand(newClient authenticatedClientFactory, outputOpts *outpu
 			if err != nil {
 				return err
 			}
-			s, err := getSecret(client, pathf("/api/secrets/%s", args[0]))
+			s, err := getSecret(client, pathf("/api/secrets/%s", args[0]), nil)
 			if err != nil {
 				return err
 			}
@@ -85,7 +86,7 @@ func newSecretCreateCommand(newClient authenticatedClientFactory, secretValueOpt
 			if err != nil {
 				return err
 			}
-			s, err := createSecret(client, "/api/secrets", args[0], value)
+			s, err := createSecret(client, "/api/secrets", nil, args[0], value)
 			if err != nil {
 				return err
 			}
@@ -112,7 +113,7 @@ func newSecretSetCommand(newClient authenticatedClientFactory, secretValueOpts *
 			if err != nil {
 				return err
 			}
-			s, err := setSecret(client, pathf("/api/secrets/%s", args[0]), value)
+			s, err := setSecret(client, pathf("/api/secrets/%s", args[0]), nil, value)
 			if err != nil {
 				return err
 			}
@@ -136,7 +137,7 @@ func newSecretDeleteCommand(newClient authenticatedClientFactory) *cobra.Command
 			if err != nil {
 				return err
 			}
-			if err := deleteSecret(client, pathf("/api/secrets/%s", args[0])); err != nil {
+			if err := deleteSecret(client, pathf("/api/secrets/%s", args[0]), nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(commandStreams(cmd).out, "Deleted secret %s\n", args[0])
@@ -147,42 +148,42 @@ func newSecretDeleteCommand(newClient authenticatedClientFactory) *cobra.Command
 	return secretDeleteCmd
 }
 
-func listSecrets(client *cpClient, path string) ([]secretView, error) {
+func listSecrets(client *cpClient, path string, query url.Values) ([]secretView, error) {
 	var list []secretView
-	if _, err := client.do("GET", path, nil, nil, &list); err != nil {
+	if _, err := client.do("GET", path, query, nil, &list); err != nil {
 		return nil, err
 	}
 	return list, nil
 }
 
-func getSecret(client *cpClient, path string) (secretView, error) {
+func getSecret(client *cpClient, path string, query url.Values) (secretView, error) {
 	var secret secretView
-	if _, err := client.do("GET", path, nil, nil, &secret); err != nil {
+	if _, err := client.do("GET", path, query, nil, &secret); err != nil {
 		return secretView{}, err
 	}
 	return secret, nil
 }
 
-func createSecret(client *cpClient, path, name, value string) (secretView, error) {
+func createSecret(client *cpClient, path string, query url.Values, name, value string) (secretView, error) {
 	var secret secretView
 	body := map[string]any{"name": name, "value": value}
-	if _, err := client.do("POST", path, nil, body, &secret); err != nil {
+	if _, err := client.do("POST", path, query, body, &secret); err != nil {
 		return secretView{}, err
 	}
 	return secret, nil
 }
 
-func setSecret(client *cpClient, path, value string) (secretView, error) {
+func setSecret(client *cpClient, path string, query url.Values, value string) (secretView, error) {
 	var secret secretView
 	body := map[string]any{"value": value}
-	if _, err := client.do("PUT", path, nil, body, &secret); err != nil {
+	if _, err := client.do("PUT", path, query, body, &secret); err != nil {
 		return secretView{}, err
 	}
 	return secret, nil
 }
 
-func deleteSecret(client *cpClient, path string) error {
-	_, err := client.do("DELETE", path, nil, nil, nil)
+func deleteSecret(client *cpClient, path string, query url.Values) error {
+	_, err := client.do("DELETE", path, query, nil, nil)
 	return err
 }
 

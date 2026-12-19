@@ -84,7 +84,7 @@ func newRepoCommand(newClient authenticatedClientFactory, outputOpts *outputOpti
 	}
 	repoCmd.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	repoCmd.AddCommand(newRepoConfigCommand(newClient, outputOpts), newRepoPRCommand(newClient, outputOpts), newRepoBuildCommand(newClient, outputOpts))
-	repoCmd.AddCommand(newRepoSecretCommand(newClient, outputOpts))
+	repoCmd.AddCommand(newRepoSecretCommand(newClient, outputOpts, &repoSecretOptions{}))
 	return repoCmd
 }
 

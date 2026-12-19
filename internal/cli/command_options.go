@@ -200,6 +200,10 @@ type repoConfigPROptions struct {
 	repoPRBody     string
 }
 
+type repoSecretOptions struct {
+	secretSource string
+}
+
 type rootOptions struct {
 	registryOrigin   func() (string, error)
 	connections      connectionDependencies
