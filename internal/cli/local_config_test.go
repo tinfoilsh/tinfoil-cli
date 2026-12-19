@@ -327,14 +327,11 @@ func TestCreateLocalConfigSendsItsJSONConfig(t *testing.T) {
 		file       string
 		want       string
 		translated bool
-		// yaml marks a YAML config that stays YAML, which the SDK cannot
-		// verify as an embedded config.
-		yaml bool
 	}{
 		{name: "YAML at the first JSON version", file: yamlConfigFixture(jsonConfigVersion), want: want, translated: true},
 		{name: "JSON config", file: want, want: want},
 		{name: "JSON in another form", file: indentedConfigFixture(jsonConfigVersion), want: want, translated: true},
-		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion), yaml: true},
+		{name: "YAML before the first JSON version", file: yamlConfigFixture(earlierConfigVersion), want: yamlConfigFixture(earlierConfigVersion)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeLocalConfig(t, test.file)
