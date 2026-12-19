@@ -2,7 +2,7 @@
 # tinfoil-cli install script
 # This script detects your OS/architecture, downloads the latest tinfoil-cli
 # release, verifies it against the SHA-256 digest published by the GitHub
-# release API, and installs it to /usr/local/bin.
+# release API, and installs it to /usr/local/bin, or to ~/.local/bin with --user.
 #
 # The digest comes from api.github.com, an origin independent of the release
 # download CDN, so a compromised download path cannot substitute a different
@@ -11,6 +11,7 @@
 # `gh attestation verify` before installing.
 #
 # Usage: curl -fsSL https://github.com/tinfoilsh/tinfoil-cli/raw/main/install.sh | sh
+#        curl -fsSL https://github.com/tinfoilsh/tinfoil-cli/raw/main/install.sh | sh -s -- --user
 
 set -eu
 
@@ -19,9 +20,16 @@ REPO="tinfoilsh/tinfoil-cli"
 main() {
   echo "tinfoil-cli install script"
 
+  INSTALL_DIR="/usr/local/bin"
+  USER_INSTALL=0
+  if [ "${1-}" = "--user" ]; then
+    INSTALL_DIR="$HOME/.local/bin"
+    USER_INSTALL=1
+    shift
+  fi
   if [ "$#" -gt 0 ]; then
     echo "Error: unknown argument: $1"
-    echo "Usage: install.sh"
+    echo "Usage: install.sh [--user]"
     exit 1
   fi
 
@@ -157,10 +165,13 @@ main() {
   chmod +x tinfoil
 
   # -------------------------------
-  # 9. Install the binary to /usr/local/bin
+  # 9. Install the binary
   # -------------------------------
-  echo "Installing tinfoil to /usr/local/bin..."
-  if [ "$(id -u)" -ne 0 ]; then
+  echo "Installing tinfoil to $INSTALL_DIR..."
+  if [ "$USER_INSTALL" -eq 1 ]; then
+      mkdir -p "$INSTALL_DIR"
+      mv tinfoil "$INSTALL_DIR/tinfoil"
+  elif [ "$(id -u)" -ne 0 ]; then
       if command -v sudo >/dev/null 2>&1; then
           sudo mv tinfoil /usr/local/bin/tinfoil
       else
@@ -173,6 +184,10 @@ main() {
 
   echo "tinfoil installed successfully!"
   echo "You can now run it with: tinfoil"
+  case ":$PATH:" in
+    *":$INSTALL_DIR:"*) ;;
+    *) echo "Note: $INSTALL_DIR is not on your PATH; add it to run tinfoil by name." ;;
+  esac
 }
 
 main "$@"
