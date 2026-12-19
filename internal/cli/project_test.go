@@ -78,19 +78,32 @@ func TestResolveDeploymentMatchesIDAndRepository(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET /api/containers/projects", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `[{"id":"deployment-1","repo":"acme/app"}]`)
+		_, _ = io.WriteString(w, `[
+			{"id":"deployment-1","repo":"acme/app","source":"github"},
+			{"id":"deployment-2","repo":"/acme/model","source":"registry"},
+			{"id":"deployment-3","repo":"/acme/app","source":"registry"}
+		]`)
 	}))
 	defer server.Close()
 
 	client := &cpClient{baseURL: server.URL, http: server.Client()}
-	for _, identifier := range []string{"deployment-1", "acme/app"} {
+	for identifier, want := range map[string]string{
+		"deployment-1": "deployment-1",
+		"acme/app":     "deployment-1",
+		"/acme/app":    "deployment-3",
+		"acme/model":   "deployment-2",
+		"/acme/model":  "deployment-2",
+	} {
 		deployment, err := resolveProject(client, identifier)
 		if err != nil {
 			t.Fatalf("resolveProject(%q): %v", identifier, err)
 		}
-		if deployment.ID != "deployment-1" {
-			t.Fatalf("deployment ID = %q", deployment.ID)
+		if deployment.ID != want {
+			t.Fatalf("resolveProject(%q) = %q, want %q", identifier, deployment.ID, want)
 		}
+	}
+	if _, err := resolveProject(client, "acme/missing"); err == nil {
+		t.Fatal("resolveProject matched a project that does not exist")
 	}
 }
 
