@@ -2,10 +2,13 @@ package owner
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -259,6 +262,30 @@ func TestProfileGenerationsKeepTheNewestGeneration(t *testing.T) {
 	require.NoError(t, err)
 	defer unlock()
 	require.ErrorIs(t, saved.Advance(10), statefile.ErrLocked, "a generation is saved only under the profile lock")
+}
+
+func TestMonitorAPIUsesTheMonitorRequestPath(t *testing.T) {
+	var calls []string
+	m := &Monitor{}
+	m.request = func(method, path string, input, out any) error {
+		calls = append(calls, method+" "+path)
+		if path != "/requests" {
+			return errors.New("Perimeter: 404 Not Found: no such request")
+		}
+		return json.Unmarshal([]byte(`[{"id": "A", "state": "pending"}]`), out)
+	}
+	records, err := m.API().Requests(t.Context())
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, "A", records[0].ID)
+	_, err = m.API().Request(t.Context(), "missing")
+	require.EqualError(t, err, "Perimeter: 404 Not Found: no such request")
+	require.Equal(t, []string{"GET /requests", "GET /requests/missing"}, calls)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = m.API().Requests(ended)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, calls, 2, "a call whose context has ended makes no request")
 }
 
 func freeAddress(t *testing.T) string {

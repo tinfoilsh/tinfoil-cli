@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/tinfoilsh/confidential-agent-monitor/client/activity"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -82,6 +83,9 @@ func connectMonitorOwner(streams commandIO, identityOpts *identityOptions, rootO
 	return &monitorSession{m}, nil
 }
 
+// monitorConnector opens the owner connection to a Perimeter whose workload was verified, as connectMonitorOwner does.
+type monitorConnector func(streams commandIO, identityOpts *identityOptions, rootOpts *rootOptions, ctx context.Context, scope accountScope, cp *cpClient, row *workloadTarget, restoreDevice bool) (*monitorSession, error)
+
 func connectOwnerSigner(conn net.Conn, host string, hostKey ssh.PublicKey, signer ssh.Signer, user string) (*ssh.Client, error) {
 	return owner.Connect(conn, host, hostKey, signer, user)
 }
@@ -121,6 +125,65 @@ func newMonitorOpenCommand(newScope scopeClientFactory, identityOpts *identityOp
 	}
 	addTrustDangerousFlag(trustOpts, command)
 	return command
+}
+
+func newMonitorActivityCommand(newScope scopeClientFactory, connect monitorConnector, identityOpts *identityOptions, rootOpts *rootOptions, trustOpts *trustOptions) *cobra.Command {
+	var follow bool
+	command := &cobra.Command{
+		Use: "activity [id|name]", Short: "Show the Perimeter's requests and answer those waiting for approval", Args: cobra.ExactArgs(1),
+		Long: `In a terminal, the requests fill the screen with those waiting for approval first.
+Arrows or j/k move, a allows the selected request once, t allows it for 15 minutes,
+d denies it and q quits.
+
+Outside a terminal, or with --follow or --output json, requests are printed as lines:
+the list once, oldest first, and with --follow also new requests and changes of state.
+With --output json each line is one request as JSON.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			fmt.Fprintln(cmd.ErrOrStderr(), "Looking up Perimeter "+name)
+			scope, cp, err := newScope(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			row, err := resolveContainerDetail(cp, name)
+			if err != nil {
+				return err
+			}
+			target, err := resolveWorkload(commandStreams(cmd), rootOpts, trustOpts, *row, monitorRepo, rootOpts.pin())
+			if err != nil {
+				return err
+			}
+			m, err := connect(commandStreams(cmd), identityOpts, rootOpts, cmd.Context(), scope, cp, target, false)
+			if err != nil {
+				return err
+			}
+			defer m.close()
+			return showMonitorActivity(cmd, m, follow)
+		},
+	}
+	command.Flags().BoolVar(&follow, "follow", false, "Print new requests and changes of state as lines instead of the full-screen view")
+	addTrustDangerousFlag(trustOpts, command)
+	return command
+}
+
+func showMonitorActivity(cmd *cobra.Command, monitor *monitorSession, follow bool) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	format := cmd.Flag("output")
+	asJSON := format != nil && format.Value.String() == "json"
+	input, _ := cmd.InOrStdin().(*os.File)
+	output, _ := cmd.OutOrStdout().(*os.File)
+	var err error
+	if input != nil && output != nil {
+		err = activity.Run(ctx, monitor.API(), input, output, follow, asJSON)
+	} else {
+		// Streams that are not files are not a terminal.
+		err = activity.Print(ctx, monitor.API(), cmd.OutOrStdout(), follow, asJSON, false)
+	}
+	if errors.Is(err, activity.ErrInterrupted) || ctx.Err() == context.Canceled {
+		return nil
+	}
+	return err
 }
 
 func panelToken() string { return randomB64U(32) }

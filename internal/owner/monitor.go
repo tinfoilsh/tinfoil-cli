@@ -309,3 +309,17 @@ func (m *Monitor) OpenChannel(host, token string) (ssh.Channel, error) {
 func (m *Monitor) ForwardPanel(ctx context.Context, listener net.Listener, token string) error {
 	return perimeter.ForwardPanel(ctx, m.client, profileGenerations(m.dir), listener, token)
 }
+
+// API calls the Perimeter's owner API as the rest of Monitor does. A call whose context ends closes the connection.
+func (m *Monitor) API() perimeter.API { return perimeter.API{Caller: monitorCaller{m}} }
+
+type monitorCaller struct{ monitor *Monitor }
+
+func (c monitorCaller) Call(ctx context.Context, method, path string, input, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { c.monitor.client.Close() })
+	defer stop()
+	return c.monitor.request(method, path, input, out)
+}
