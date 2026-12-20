@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 const (
@@ -133,6 +135,26 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// Socket opens an authenticated WebSocket to path that speaks protocol.
+func (c *Client) Socket(ctx context.Context, path, protocol string) (*websocket.Conn, error) {
+	if err := ValidateURL(c.baseURL); err != nil {
+		return nil, err
+	}
+	header := http.Header{"User-Agent": {userAgentPrefix + c.version}}
+	if c.tokens != nil {
+		token, err := c.tokens.Token(ctx)
+		if err != nil {
+			return nil, err
+		}
+		header.Set("Authorization", "Bearer "+token)
+	}
+	conn, _, err := websocket.Dial(ctx, c.baseURL+path, &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header, Subprotocols: []string{protocol}})
+	if err != nil {
+		return nil, fmt.Errorf("controlplane socket: %w", err)
+	}
+	return conn, nil
 }
 
 // Pathf builds a controlplane URL path by url.PathEscape-ing each segment

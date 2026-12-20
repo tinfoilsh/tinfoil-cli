@@ -18,7 +18,6 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/statefile"
-	"github.com/tinfoilsh/tinfoil-go/verify"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -44,7 +43,6 @@ type Monitor struct {
 	keys    *resourceKeys
 	// owner is the Perimeter's measured owner key, which signs the bunkers it endorses to members.
 	owner string
-	pin   verify.Pin
 }
 
 type monitorView struct {
@@ -71,7 +69,7 @@ func (s *Service) ConnectMonitor(ctx context.Context, scope Scope, cp *controlpl
 	if err != nil {
 		return nil, err
 	}
-	m := &Monitor{service: s, dir: dir, domain: row.Domain, address: net.JoinHostPort(row.Domain, strconv.Itoa(row.SSHPort)), owner: row.Environment[MonitorOwnerEnv], pin: row.Pin}
+	m := &Monitor{service: s, dir: dir, domain: row.Domain, address: net.JoinHostPort(row.Domain, strconv.Itoa(row.SSHPort)), owner: row.Environment[MonitorOwnerEnv]}
 	defer func() {
 		if err != nil {
 			m.close()

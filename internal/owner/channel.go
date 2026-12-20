@@ -12,13 +12,14 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
+	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/ssh"
 )
 
 const (
-	monitorOwnerProtocol = "monitor-owner-v1"
-	ownerSocketPath      = "/owner/ws"
+	ownerRelayProtocol   = "tinfoil-owner-v1"
+	ownerSocketPath      = "/api/containers/%s/owner/ws"
 	ownerSessionContext  = "tinfoil owner session v1\x00"
 	maxOwnerMessageBytes = 512 << 10
 	// A frame is a flag byte, then data filling the rest of one Noise message.
@@ -43,20 +44,17 @@ type ownerChannel struct {
 	calls      uint64
 }
 
-// openOwnerChannel runs each session's handshake in turn over one WebSocket. The last carries the
-// channel, so a relay session tunnels the next through the server it reaches.
-func openOwnerChannel(ctx context.Context, url string, signer ssh.Signer, sessions ...ownerSession) (*ownerChannel, error) {
-	conn, _, err := websocket.Dial(ctx, url, nil)
+// openOwnerChannel runs session's handshake over the owner WebSocket Controlplane relays unchanged to container id.
+func openOwnerChannel(ctx context.Context, cp *controlplane.Client, id string, signer ssh.Signer, session ownerSession) (*ownerChannel, error) {
+	conn, err := cp.Socket(ctx, controlplane.Pathf(ownerSocketPath, id), ownerRelayProtocol)
 	if err != nil {
 		return nil, err
 	}
 	conn.SetReadLimit(noise.MaxMsgLen)
 	c := &ownerChannel{conn: conn}
-	for _, session := range sessions {
-		if err := c.handshake(ctx, signer, session); err != nil {
-			conn.CloseNow()
-			return nil, fmt.Errorf("owner session: %w", err)
-		}
+	if err := c.handshake(ctx, signer, session); err != nil {
+		conn.CloseNow()
+		return nil, fmt.Errorf("owner session: %w", err)
 	}
 	return c, nil
 }
