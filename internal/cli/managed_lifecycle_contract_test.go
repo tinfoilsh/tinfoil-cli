@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,50 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestPerimeterAutoStop(t *testing.T) {
+	var writes []bool
+	commandAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/auth/context":
+			json.NewEncoder(w).Encode(authContext{ContextType: "personal", UserID: "owner"})
+		case "GET /api/containers/" + testContainerID:
+			json.NewEncoder(w).Encode(map[string]any{
+				"id": testContainerID, "name": "gateway", "repo": monitorRepo, "clerk_user_id": "owner",
+				"auto_stop": map[string]any{"enabled": true, "after_hours": 24, "stops_at": "2026-12-25T10:00:00Z"},
+			})
+		case "PUT /api/monitors/" + testContainerID + "/auto-stop":
+			var body map[string]bool
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 {
+				t.Errorf("invalid setting: %v, %v", body, err)
+				http.Error(w, "invalid", http.StatusBadRequest)
+				return
+			}
+			enabled, ok := body["enabled"]
+			if !ok {
+				t.Error("missing enabled")
+			}
+			writes = append(writes, enabled)
+			json.NewEncoder(w).Encode(map[string]any{"enabled": enabled, "after_hours": 24})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		root := newRootCommandWithDependencies(commandDependencies{out: &out, err: io.Discard})
+		root.SetArgs(append([]string{"perimeter", "auto-stop", testContainerID}, args...))
+		require.NoError(t, root.Execute())
+		return out.String()
+	}
+	require.Contains(t, run(), "scheduled for 2026-12-25T10:00:00Z")
+	require.Empty(t, writes)
+	require.Contains(t, run("off"), "off (compute charges continue while running)")
+	require.JSONEq(t, `{"enabled":true,"after_hours":24}`, run("on", "-o", "json"))
+	require.Equal(t, []bool{false, true}, writes)
+}
 
 func TestMonitorDeletionPreservesRemoteAndLocalFailureOrdering(t *testing.T) {
 	const sandboxID = "11111111-1111-4111-8111-111111111111"
