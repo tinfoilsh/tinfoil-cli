@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -27,7 +28,7 @@ func addManagedCommands(pollingOpts *pollingOptions, newClient authenticatedClie
 	if group.Name() == "perimeter" {
 		start := newManagedContainerCmd(pollingOpts, newClient, outputOpts, rootOpts, "perimeter", "start")
 		start.Short = "Start a stopped or failed Perimeter"
-		group.AddCommand(start, newMonitorStopCmd(newScope, outputOpts), newMonitorDeleteCmd(newScope))
+		group.AddCommand(start, newMonitorStopCmd(newScope, outputOpts), newMonitorDeleteCmd(newScope), newMonitorAutoStopCmd(newScope, outputOpts))
 	}
 	group.PersistentFlags().StringVarP(&outputOpts.outputFormat, "output", "o", "table", "Output format: table or json")
 	group.PersistentFlags().StringVar(&identityOpts.attestSSHIdentity, "identity", "", "Owner SSH identity file")
@@ -120,6 +121,62 @@ func containerNames(rows []containerView) string {
 		names[i] = row.Name
 	}
 	return strings.Join(names, ", ")
+}
+
+func newMonitorAutoStopCmd(newScope scopeClientFactory, outputOpts *outputOptions) *cobra.Command {
+	const on, off = "on", "off"
+	return &cobra.Command{
+		Use:   "auto-stop <id|name> [on|off]",
+		Short: "Show or change whether an empty Perimeter stops automatically",
+		Long:  "Auto-stop is on by default. Turn it off to keep a Perimeter running without bunkers. Compute charges continue while it runs. This setting persists across restarts.",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 2 && args[1] != on && args[1] != off {
+				return errors.New("choose on or off for auto-stop")
+			}
+			scope, client, err := newScope(commandStreams(cmd))
+			if err != nil {
+				return err
+			}
+			monitor, err := managedRow(client, "perimeter", args[0])
+			if err != nil {
+				return err
+			}
+			setting := monitor.AutoStop
+			if setting == nil || setting.Enabled == nil || setting.AfterHours <= 0 {
+				return errors.New("auto-stop is unavailable for this Perimeter")
+			}
+			if len(args) == 2 {
+				if monitor.ClerkUserID != scope.UserID {
+					return errors.New("only the Perimeter creator can change auto-stop")
+				}
+				enabled := args[1] == on
+				var saved controlplane.PerimeterAutoStop
+				if _, err := client.do("PUT", pathf("/api/monitors/%s/auto-stop", monitor.ID), nil, map[string]bool{"enabled": enabled}, &saved); err != nil {
+					return err
+				}
+				if saved.Enabled == nil || *saved.Enabled != enabled || saved.AfterHours <= 0 {
+					return errors.New("could not confirm the auto-stop setting; check Perimeter status")
+				}
+				setting = &saved
+			}
+			if outputOpts.outputFormat == "json" {
+				return printJSON(commandStreams(cmd), setting)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s auto-stop: %s\n", monitor.Name, autoStopLabel(setting))
+			return nil
+		},
+	}
+}
+
+func autoStopLabel(setting *controlplane.PerimeterAutoStop) string {
+	if !*setting.Enabled {
+		return "off (compute charges continue while running)"
+	}
+	if setting.StopsAt != "" {
+		return "on (scheduled for " + setting.StopsAt + ")"
+	}
+	return fmt.Sprintf("on (after %d hours without bunkers)", setting.AfterHours)
 }
 
 func newMonitorStopCmd(newScope scopeClientFactory, outputOpts *outputOptions) *cobra.Command {

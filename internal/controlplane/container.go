@@ -90,7 +90,14 @@ type Container struct {
 	VolumeSlots []VolumeSlot      `json:"volume_slots,omitempty"`
 	Volumes     map[string]string `json:"volumes,omitempty"`
 
-	OwnerKeyMode string `json:"owner_key_mode,omitempty"`
+	OwnerKeyMode string             `json:"owner_key_mode,omitempty"`
+	AutoStop     *PerimeterAutoStop `json:"auto_stop,omitempty"`
+}
+
+type PerimeterAutoStop struct {
+	Enabled    *bool  `json:"enabled"`
+	AfterHours int    `json:"after_hours"`
+	StopsAt    string `json:"stops_at,omitempty"`
 }
 
 type CandidateConfig struct {

@@ -975,6 +975,9 @@ func renderContainerDetail(streams commandIO, outputOpts *outputOptions, c conta
 	fmt.Fprintf(streams.out, "ID:           %s\n", c.ID)
 	fmt.Fprintf(streams.out, "Name:         %s\n", c.Name)
 	fmt.Fprintf(streams.out, "Status:       %s\n", statusLabel(c.Status))
+	if c.AutoStop != nil && c.AutoStop.Enabled != nil && c.AutoStop.AfterHours > 0 {
+		fmt.Fprintf(streams.out, "Auto-stop:    %s\n", autoStopLabel(c.AutoStop))
+	}
 	if c.ConfigName != "" {
 		fmt.Fprintf(streams.out, "Config:       %s\n", c.ConfigName)
 		fmt.Fprintf(streams.out, "Release:      %s\n", c.CurrentTag)
