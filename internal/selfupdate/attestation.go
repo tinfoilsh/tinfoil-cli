@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
+	"github.com/tinfoilsh/bunker-verifier"
 )
 
 // Self-update artifacts are verified against Sigstore attestations produced by
@@ -39,10 +39,7 @@ const (
 )
 
 const (
-	attestationsURLFormat  = "https://github-proxy.tinfoil.sh/repos/%s/attestations"
-	releaseAssetURLFormat  = "https://github.com/%s/releases/download/%s/%s"
 	latestReleaseURLFormat = "https://github-proxy.tinfoil.sh/repos/%s/releases/latest"
-	workflowSANFormat      = `^https://github\.com/%s/\.github/workflows/%s@%s$`
 )
 
 //go:embed trusted_root_sigstore.json
@@ -72,26 +69,14 @@ func verifyUpdateAttestation(ctx context.Context, client *http.Client, archive [
 }
 
 // ReleaseAsset downloads a GitHub release asset and requires its provenance from that tag's run of workflow.
-func ReleaseAsset(ctx context.Context, repo, tag, name, workflow string, limit int64) ([]byte, error) {
-	data, err := fetchUpdateData(ctx, updateHTTPClient(updateTimeout), fmt.Sprintf(releaseAssetURLFormat, repo, url.PathEscape(tag), name), "", limit)
-	if err != nil {
-		return nil, fmt.Errorf("fetching %s: %w", name, err)
-	}
-	if err := VerifyProvenance(ctx, repo, workflow, "refs/tags/"+regexp.QuoteMeta(tag), sha256.Sum256(data)); err != nil {
-		return nil, err
-	}
-	return data, nil
+// VerifyProvenance requires a Sigstore attestation of digest from repo's workflow, run at a ref matching the pattern ref.
+func ReleaseSource() *bunkerverifier.GitHub {
+	return bunkerverifier.NewGitHub(updateUserAgentPrefix, updateTimeout)
 }
 
 func LatestReleaseTag(ctx context.Context, repo string) (string, error) {
 	release, err := fetchUpdateRelease(ctx, updateHTTPClient(updateTimeout), fmt.Sprintf(latestReleaseURLFormat, repo), "")
 	return release.TagName, err
-}
-
-// VerifyProvenance requires a Sigstore attestation of digest from repo's workflow, run at a ref matching the pattern ref.
-func VerifyProvenance(ctx context.Context, repo, workflow, ref string, digest [sha256.Size]byte) error {
-	expectedSAN := fmt.Sprintf(workflowSANFormat, regexp.QuoteMeta(repo), regexp.QuoteMeta(workflow), ref)
-	return verifyAttestation(ctx, updateHTTPClient(updateTimeout), digest, fmt.Sprintf(attestationsURLFormat, repo), expectedSAN, "")
 }
 
 func verifyAttestation(ctx context.Context, client *http.Client, digest [sha256.Size]byte, endpointBase, expectedSAN, current string) error {

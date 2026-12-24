@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tinfoilsh/bunker-verifier"
 	tinfoilconfig "github.com/tinfoilsh/tinfoil-config"
 	"github.com/tinfoilsh/tinfoil-config/yamlconfig"
 )
 
 const (
+	cvmGPUBuild            = "+gpu"
 	releaseOwnerParameter  = `SANDBOX_OWNER_PUBLIC_KEY: ""`
 	releaseDirectParameter = `NO_MONITOR: ""`
 	releaseVolumeSize      = "size: 30GiB"
@@ -220,4 +222,12 @@ func TestJSONReleaseConfigIsComparedByValue(t *testing.T) {
 		earlier := changedRelease(t, template, releaseChange{jsonConfigVersion, earlierConfigVersion})
 		require.ErrorContains(t, renderedRelease([]byte(earlier), containerView{Repo: defaultSandboxRepo, Config: stored}, false), "translating the release template")
 	})
+}
+
+func renderedRelease(template []byte, row containerView, custom bool) error {
+	repo := row.Repo
+	if custom {
+		repo = defaultSandboxRepo
+	}
+	return bunkerverifier.CheckTemplate(template, bunkerverifier.Deployment{Repo: repo, Config: row.Config}, custom)
 }

@@ -19,6 +19,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/stretchr/testify v1.12.1
+	github.com/tinfoilsh/bunker-verifier v0.0.0-20261224170616-cdcad4a4a53f
 	github.com/tinfoilsh/tinfoil-config v0.3.2
 	github.com/tinfoilsh/tinfoil-go v0.18.3
 	github.com/zalando/go-keyring v0.2.8
