@@ -70,6 +70,8 @@ func verifyUpdateAttestation(ctx context.Context, client *http.Client, archive [
 
 // ReleaseAsset downloads a GitHub release asset and requires its provenance from that tag's run of workflow.
 // VerifyProvenance requires a Sigstore attestation of digest from repo's workflow, run at a ref matching the pattern ref.
+
+// ReleaseSource returns the GitHub client for Bunker and Perimeter verification.
 func ReleaseSource() *bunkerverifier.GitHub {
 	return bunkerverifier.NewGitHub(updateUserAgentPrefix, updateTimeout)
 }
