@@ -162,6 +162,28 @@ func TestCustomReleaseChoosesSizesCVMBuildAndImage(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("future CVM GPU build and resized Perimeter", func(t *testing.T) {
+		const futureCPU = "0.99.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		const futureGPU = "0.99.0+gpu@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		futureTemplate := strings.Replace(template, cpu, futureCPU, 1)
+		futureOwn := slices.Clone(own)
+		futureOwn[2] = releaseChange{futureCPU, futureGPU}
+		futureConfig := storedJSONConfig(t, changedRelease(t, futureTemplate, futureOwn...))
+		require.NoError(t, renderedRelease([]byte(futureTemplate), containerView{Config: futureConfig}, true))
+
+		monitorTemplate := changedRelease(t, template,
+			releaseChange{defaultSandboxRepo, monitorRepo},
+			releaseChange{releaseOwnerParameter, `MONITOR_OWNER_PUBLIC_KEY: ""`},
+			releaseChange{"      - " + releaseDirectParameter + "\n", ""},
+		)
+		monitorConfig := storedJSONConfig(t, changedRelease(t, monitorTemplate,
+			releaseChange{`MONITOR_OWNER_PUBLIC_KEY: ""`, `MONITOR_OWNER_PUBLIC_KEY: "owner-key"`},
+			releaseChange{"cpus: 4", "cpus: 8"},
+			releaseChange{"memory: 8192", "memory: 16384"},
+		))
+		require.NoError(t, renderedRelease([]byte(monitorTemplate), containerView{Repo: monitorRepo, Config: monitorConfig}, false))
+	})
 }
 
 func TestYAMLReleaseParametersAreStrings(t *testing.T) {
