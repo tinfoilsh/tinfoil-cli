@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/tinfoilsh/bunker-verifier"
 	"github.com/tinfoilsh/tinfoil-cli/internal/connection"
 	"github.com/tinfoilsh/tinfoil-cli/internal/keybundle"
 	"github.com/tinfoilsh/tinfoil-cli/internal/owner"
@@ -165,9 +166,5 @@ func (v ownerVerifier) RelayEvidence(pin verify.Pin, doc, nonce []byte) (connect
 	if err != nil {
 		return nil, err
 	}
-	report, err := verifier.VerifyV3(doc, nonce, pin)
-	if err != nil {
-		return nil, err
-	}
-	return report.VerifiedFacts, nil
+	return bunkerverifier.VerifyEvidence(verifier, doc, nonce, pin)
 }

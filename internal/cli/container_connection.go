@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tinfoilsh/bunker-verifier"
 	"github.com/tinfoilsh/tinfoil-cli/internal/controlplane"
 	"github.com/tinfoilsh/tinfoil-cli/internal/trust"
-	configendorsement "github.com/tinfoilsh/tinfoil-go/endorsement/config"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
@@ -110,15 +110,11 @@ func parseConnectionDescriptor(descriptor connectionDescriptor) (verifiedConnect
 		return target, nil
 	}
 	if descriptor.ConfigName != "" || descriptor.ConfigDigest != "" {
-		identity, revision, err := configendorsement.ParseName(descriptor.ConfigName)
-		if err != nil || descriptor.Repo != "" || descriptor.ConfigDigest == "" {
+		if descriptor.Repo != "" || descriptor.ConfigDigest == "" {
 			return target, fmt.Errorf("invalid registry config reference %q", descriptor.ConfigName)
 		}
-		target.source = verify.Pin{Project: strings.TrimPrefix(identity, "/") + "@" + revision + "@sha256:" + descriptor.ConfigDigest}
-		if _, _, _, err := verify.ParseReference(target.source.Project); err != nil {
-			return target, fmt.Errorf("invalid registry config reference: %w", err)
-		}
-		return target, nil
+		target.source, err = bunkerverifier.RegistryPin(descriptor.ConfigName, descriptor.ConfigDigest)
+		return target, err
 	}
 	target.source = verify.Pin{Repo: descriptor.Repo + "@" + descriptor.Tag}
 	parsedRepo, parsedTag, digest, err := verify.ParseReference(target.source.Repo)
