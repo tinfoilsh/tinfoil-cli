@@ -621,9 +621,25 @@ func containerVolumes(c containerView, volumes []volumeView) map[string]volumeVi
 	return attached
 }
 
-// declaredVolumeSlots asks the controlplane to validate repo@tag and returns
-// the volume slots its tinfoil-config.yml declares.
-func declaredVolumeSlots(client *cpClient, repo, tag, instanceName, replaceID string) ([]volumeSlot, error) {
+// launchConfig names the config a create launches: a release of a GitHub
+// repository or of a registry project, or the bytes of a local config.
+type launchConfig struct {
+	source   string
+	repo     string
+	revision string
+	local    []byte
+}
+
+func (l launchConfig) String() string {
+	if l.source == containerSourceLocal {
+		return "the local config"
+	}
+	return l.repo + "@" + l.revision
+}
+
+// declaredVolumeSlots asks the controlplane to validate the config and
+// returns the volume slots it declares.
+func declaredVolumeSlots(client *cpClient, config launchConfig, instanceName, replaceID string) ([]volumeSlot, error) {
 	var result struct {
 		Valid  bool `json:"valid"`
 		Errors []struct {
@@ -635,20 +651,28 @@ func declaredVolumeSlots(client *cpClient, repo, tag, instanceName, replaceID st
 			Volumes []volumeSlot `json:"volumes"`
 		} `json:"config"`
 	}
-	body := map[string]any{"repo": repo, "tag": tag, "instance_name": instanceName}
+	body := map[string]any{"instance_name": instanceName}
+	switch config.source {
+	case containerSourceLocal:
+		body["source"], body["config"] = config.source, config.local
+	case containerSourceRegistry:
+		body["source"], body["repo"], body["revision"] = config.source, config.repo, config.revision
+	default:
+		body["repo"], body["tag"] = config.repo, config.revision
+	}
 	if replaceID != "" {
 		body["replace_container_id"] = replaceID
 	}
 	if _, err := client.do("POST", "/api/containers/validate", nil, body, &result); err != nil {
 		var cp *cpError
 		if errors.As(err, &cp) && cp.Status == http.StatusForbidden {
-			return nil, fmt.Errorf("config validation denied; check the admin key's containers.validate permission for %s: %w", repo, err)
+			return nil, fmt.Errorf("config validation denied; check the admin key's containers.validate permission for %s: %w", config, err)
 		}
-		return nil, fmt.Errorf("validate %s@%s: %w", repo, tag, err)
+		return nil, fmt.Errorf("validate %s: %w", config, err)
 	}
 	if !result.Valid || len(result.Errors) > 0 {
 		var message strings.Builder
-		fmt.Fprintf(&message, "config validation failed for %s@%s", repo, tag)
+		fmt.Fprintf(&message, "config validation failed for %s", config)
 		for _, issue := range result.Errors {
 			fmt.Fprintf(&message, "\n  %s", issue.Field)
 			if issue.Code != "" {
@@ -659,7 +683,7 @@ func declaredVolumeSlots(client *cpClient, repo, tag, instanceName, replaceID st
 		return nil, errors.New(message.String())
 	}
 	if result.Config == nil {
-		return nil, fmt.Errorf("config validation returned no configuration for %s@%s", repo, tag)
+		return nil, fmt.Errorf("config validation returned no configuration for %s", config)
 	}
 	return result.Config.Volumes, nil
 }

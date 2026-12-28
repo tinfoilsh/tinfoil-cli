@@ -41,6 +41,10 @@ func TestCreateRegistryRevision(t *testing.T) {
 				assert.Equal(t, "acme/app", body["repo"])
 				assert.Equal(t, revision, body["revision"])
 				assert.NotContains(t, body, "tag")
+				if r.URL.Path == "/api/containers/validate" {
+					io.WriteString(w, `{"valid":true,"config":{"volumes":[]}}`)
+					return
+				}
 				io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","config_name":"/acme/app/v1.2.3","status":"deploying"}`)
 			}))
 			defer server.Close()
@@ -54,7 +58,7 @@ func TestCreateRegistryRevision(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []string{"acme/app"}, policy.Allow.Projects)
 			require.Empty(t, policy.GitHub)
-			require.Equal(t, []string{"POST /api/containers"}, paths)
+			require.Equal(t, []string{"POST /api/containers/validate", "POST /api/containers"}, paths)
 			require.Contains(t, string(output), `"config_name": "/acme/app/v1.2.3"`)
 		})
 	}
@@ -133,6 +137,7 @@ func TestCreateRegistryAttachesVolumesBeforeDeploy(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{
+		"POST /api/containers/validate",
 		"GET /api/volumes",
 		"POST /api/containers",
 		"PUT /api/containers/" + testContainerID + "/volumes/data",
@@ -144,21 +149,26 @@ func TestCreateRegistryAttachesVolumesBeforeDeploy(t *testing.T) {
 func TestCreateRegistryReplacesAnInstance(t *testing.T) {
 	commandState := newCommandFixture()
 
+	// A refused replace reaches no route that changes an instance.
+	checked := []string{"GET /api/containers/" + testReplacedContainerID, "POST /api/containers/validate"}
 	for _, test := range []struct {
 		name     string
 		args     []string
+		mounts   []volumeSlot
 		diskHost string
 		paths    []string
 		wantErr  string
 	}{
-		{name: "alone", args: []string{"--replace", testReplacedContainerID}, paths: []string{
+		{name: "alone", args: []string{"--replace", testReplacedContainerID}, mounts: []volumeSlot{{Name: "data"}}, paths: []string{
 			"GET /api/containers/" + testReplacedContainerID,
+			"POST /api/containers/validate",
 			"POST /api/containers",
 			"POST /api/containers/" + testContainerID + "/deploy",
 			"GET /api/volumes",
 		}},
-		{name: "with the disk of the replaced instance", args: []string{"--replace", testReplacedContainerID, "--volume", "data-vol"}, diskHost: "inf13", paths: []string{
+		{name: "with the disk of the replaced instance", args: []string{"--replace", testReplacedContainerID, "--volume", "data-vol"}, mounts: []volumeSlot{{Name: "data"}}, diskHost: "inf13", paths: []string{
 			"GET /api/containers/" + testReplacedContainerID,
+			"POST /api/containers/validate",
 			"GET /api/volumes",
 			"POST /api/containers",
 			"PUT /api/containers/" + testContainerID + "/volumes/data",
@@ -166,11 +176,14 @@ func TestCreateRegistryReplacesAnInstance(t *testing.T) {
 			"GET /api/volumes",
 		}},
 		{name: "named instead of identified", args: []string{"--replace", "old-app"}, wantErr: "--replace requires a container ID"},
+		{name: "mount that the release does not declare", args: []string{"--replace", testReplacedContainerID, "--volume", "data-vol:cache"}, mounts: []volumeSlot{{Name: "data"}}, paths: checked, wantErr: `does not declare mount "cache"`},
+		{name: "disk for a release without mounts", args: []string{"--replace", testReplacedContainerID, "--volume", "data-vol"}, paths: checked, wantErr: "declares no mounts"},
+		{name: "required mount without a disk", args: []string{"--replace", testReplacedContainerID}, mounts: []volumeSlot{{Name: "data", KeySecret: "DATA_KEY"}}, paths: checked, wantErr: `required mount "data" has no disk`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			gateEnv(t, "")
 			fixture := newCreateFlowFixture()
-			fixture.mounts = []volumeSlot{{Name: "data"}}
+			fixture.mounts = test.mounts
 			fixture.volumes[0].ContainerID = testReplacedContainerID
 			server := fixture.serve(t)
 			defer server.Close()
@@ -180,11 +193,12 @@ func TestCreateRegistryReplacesAnInstance(t *testing.T) {
 			})
 			if test.wantErr != "" {
 				require.ErrorContains(t, err, test.wantErr)
-				require.Empty(t, fixture.paths)
+				require.Equal(t, test.paths, fixture.paths)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, test.paths, fixture.paths)
+			require.Equal(t, map[string]any{"instance_name": "app", "source": containerSourceRegistry, "repo": "acme/app", "revision": "v1.2.3", "replace_container_id": testReplacedContainerID}, fixture.bodies["POST /api/containers/validate"])
 			body := map[string]any{"name": "app", "source": containerSourceRegistry, "repo": "acme/app", "revision": "v1.2.3", "replace_container_id": testReplacedContainerID}
 			if test.diskHost != "" {
 				body["host_name"] = test.diskHost

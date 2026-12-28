@@ -49,6 +49,10 @@ func TestCreateLocalConfig(t *testing.T) {
 				assert.NotContains(t, body, "repo")
 				assert.NotContains(t, body, "tag")
 				assert.NotContains(t, body, "revision")
+				if r.URL.Path == "/api/containers/validate" {
+					io.WriteString(w, `{"valid":true,"config":{"volumes":[]}}`)
+					return
+				}
 				io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","source":"local","status":"deploying"}`)
 			}))
 			defer server.Close()
@@ -60,7 +64,7 @@ func TestCreateLocalConfig(t *testing.T) {
 			}
 			output, err := captureTestStdout(func() error { return executeLifecycleCLI(commandState, t, args...) })
 			require.NoError(t, err)
-			require.Equal(t, []string{"POST /api/containers"}, paths)
+			require.Equal(t, []string{"POST /api/containers/validate", "POST /api/containers"}, paths)
 			require.Contains(t, string(output), `"source": "local"`)
 		})
 	}
@@ -81,6 +85,11 @@ func TestCreateLocalConfigReplacesAnInstance(t *testing.T) {
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
 			return
 		}
+		if r.URL.Path == "/api/containers/validate" {
+			assert.Equal(t, map[string]any{"instance_name": "app", "source": containerSourceLocal, "config": base64.StdEncoding.EncodeToString(data), "replace_container_id": testReplacedContainerID}, body)
+			io.WriteString(w, `{"valid":true,"config":{"volumes":[]}}`)
+			return
+		}
 		assert.Equal(t, map[string]any{"name": "app", "source": containerSourceLocal, "config": base64.StdEncoding.EncodeToString(data), "replace_container_id": testReplacedContainerID}, body)
 		io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","source":"local","status":"deploying"}`)
 	}))
@@ -90,7 +99,7 @@ func TestCreateLocalConfigReplacesAnInstance(t *testing.T) {
 		return executeLifecycleCLI(commandState, t, "container", "create", "app", "--config", path, "--replace", testReplacedContainerID, "--no-wait")
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"GET /api/containers/" + testReplacedContainerID, "POST /api/containers"}, paths)
+	require.Equal(t, []string{"GET /api/containers/" + testReplacedContainerID, "POST /api/containers/validate", "POST /api/containers"}, paths)
 }
 
 func TestCreateLocalConfigRejectsUnsupportedSelections(t *testing.T) {
@@ -369,6 +378,10 @@ func TestCreateLocalConfigSendsItsJSONConfig(t *testing.T) {
 					return
 				}
 				sent = append(sent, body["config"])
+				if r.URL.Path == "/api/containers/validate" {
+					io.WriteString(w, `{"valid":true,"config":{"volumes":[]}}`)
+					return
+				}
 				io.WriteString(w, `{"id":"`+testContainerID+`","name":"app","source":"local","status":"deploying"}`)
 			}))
 			defer server.Close()
@@ -381,7 +394,9 @@ func TestCreateLocalConfigSendsItsJSONConfig(t *testing.T) {
 				return err
 			})
 			require.NoError(t, err)
-			require.Equal(t, []any{base64.StdEncoding.EncodeToString([]byte(test.want))}, sent)
+			// The config that is validated is the config that is launched.
+			encoded := base64.StdEncoding.EncodeToString([]byte(test.want))
+			require.Equal(t, []any{encoded, encoded}, sent)
 			if test.translated {
 				require.Equal(t, 1, strings.Count(string(stderr), translationNotice(path, test.want)))
 			} else {
