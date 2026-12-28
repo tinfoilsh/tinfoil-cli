@@ -162,6 +162,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 				revision = containerCreateOpts.createTag
 			}
 			body := map[string]any{"name": args[0]}
+			launch := launchConfig{source: containerCreateOpts.createSource, repo: containerCreateOpts.createRepo, revision: revision}
 			if containerCreateOpts.createSource == containerSourceLocal {
 				if containerCreateOpts.createRepo != "" || revision != "" {
 					return fmt.Errorf("local configs cannot use --repo, --project, --tag, or --release")
@@ -171,6 +172,7 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 					return err
 				}
 				body["source"], body["config"] = containerSourceLocal, data
+				launch.local = data
 			} else {
 				if containerCreateOpts.createRepo == "" {
 					if containerCreateOpts.createSource == containerSourceRegistry {
@@ -239,29 +241,27 @@ func newContainerCreateCommand(pollingOpts *pollingOptions, newClient authentica
 			// with the commands to run rather than creating a container that sits
 			// stopped. Slots without one are optional and the container deploys
 			// with them empty.
-			if containerCreateOpts.createSource == containerSourceGitHub {
-				slots, err := declaredVolumeSlots(client, containerCreateOpts.createRepo, revision, args[0], replaceID)
-				if err != nil {
-					return err
+			slots, err := declaredVolumeSlots(client, launch, args[0], replaceID)
+			if err != nil {
+				return err
+			}
+			planned := containerView{Name: args[0], VolumeSlots: slots}
+			assignments, err := volumeAssignments(&planned, requests)
+			if err != nil {
+				return err
+			}
+			assigned := map[string]bool{}
+			for _, name := range assignments {
+				assigned[name] = true
+			}
+			var missing []volumeSlot
+			for _, mount := range requiredVolumeSlots(slots) {
+				if !assigned[mount.Name] {
+					missing = append(missing, mount)
 				}
-				planned := containerView{Name: args[0], VolumeSlots: slots}
-				assignments, err := volumeAssignments(&planned, requests)
-				if err != nil {
-					return err
-				}
-				assigned := map[string]bool{}
-				for _, name := range assignments {
-					assigned[name] = true
-				}
-				var missing []volumeSlot
-				for _, mount := range requiredVolumeSlots(slots) {
-					if !assigned[mount.Name] {
-						missing = append(missing, mount)
-					}
-				}
-				if len(missing) > 0 {
-					return errVolumesRequired(args[0], missing, containerCreateOpts.createHost)
-				}
+			}
+			if len(missing) > 0 {
+				return errVolumesRequired(args[0], missing, containerCreateOpts.createHost)
 			}
 			var volumes []volumeView
 			if len(requests) > 0 {
